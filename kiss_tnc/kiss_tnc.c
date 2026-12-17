@@ -1,0 +1,1049 @@
+/* Open-UV5R-Mini: KISS TNC, a general packet radio TNC (1200 bit/s AFSK, AX.25) for any KISS host.
+ *
+ * A host (Linux kissattach / ax25 tools, LinBPQ, Pat/Winlink, Direwolf-style clients, Xastir, YAAC, APRSdroid,
+ * Paracon, QtTermTCP, Reticulum, ...) speaks KISS to the radio over the programming cable (115200 8N1) or over
+ * Bluetooth LE (the system's serial service, Nordic UART). The host does all of AX.25 (connected mode to BBSs,
+ * file transfer, APRS, digipeating, NET/ROM ...); the radio is the modem and the channel access:
+ *
+ *   host --KISS--> parser (per link) --> checks --> TX queue (16 frames, 16 KB scratch RAM)
+ *        --> p-persistence CSMA (DCD = RADIO_Carrier) --> RADIO_StartTx --> one key-up, every queued frame
+ *            (RADIO_SendAfsk: flags, bit stuffing, NRZI, Bell 202 1200/2200 Hz on the BK4819's tone generator)
+ *   air --> BK4819 FSK modem (FSKRX_Start arms it) --> this app reads the FIFO itself --> 4 HDLC receivers
+ *        --> FCS check --> KISS --> every link that is up
+ *
+ * Why the receiver is the app's own and not FSKRX_Poll: the system's AX.25 receiver (radio/ax25.c) drops frames
+ * under AX25_MIN_FRAME = 18 bytes with the FCS. Every AX.25 supervisory and unnumbered frame without digipeaters
+ * (SABM, UA, DISC, DM, RR, RNR, REJ) is 15 bytes + FCS = 17, so a connection to a BBS could never be made. Here the
+ * minimum is 15 + 2 and the maximum 330 + 2 (10 addresses, control, PID, 256 bytes of information).
+ *
+ * KISS: data (0), TXDELAY (1), P (2), SLOTTIME (3), TXTAIL (4), FULLDUPLEX (5), RETURN (0xFF, ignored), and
+ * ACKMODE (0x0C, as BPQ uses it: two id bytes, then the frame; the TNC answers with the id once the frame is on the
+ * air). Port 0 only. Reticulum's READY (0x0F) can be switched on with key 3.
+ *
+ * Radio control over SETHARDWARE (6): KISS leaves command 6 to each TNC, and there is no common standard for tuning a
+ * radio through it. The sub-commands here are MeshCore's KISS modem protocol (docs/kiss_modem_protocol.md in
+ * meshcore-dev/MeshCore), so a host written for it works: the first byte is the sub-command, numbers are little
+ * endian, an answer is the sub-command | 0x80, 0xF1 + a code is an error. Frequency and bandwidth (SetRadio 0x09,
+ * GetRadio 0x0B), TX power (SetTxPower 0x0A, GetTxPower 0x0C), RSSI, channel busy, version, counters, battery, name,
+ * ping and capabilities. RNode's own frequency commands are KISS 1, 2 and 3: TXDELAY, P and SLOTTIME for every other
+ * TNC, so they cannot be used here. What the host tunes lasts while the app is open: the VFO is put back on EXIT
+ * and nothing is saved meanwhile (APP_HoldSaves), as the APRS app does.
+ *
+ * Keys: * RX modem 1200/1800 <-> 1200/2400, 1 AX.25 check on/off, 3 READY flow control on/off, 5 Bluetooth pairing,
+ * 0 counters to 0, EXIT back. The three settings are kept (one flash write per key press, never per frame).
+ */
+#include <stddef.h>
+#include "app/userapp.h"
+#include "app/scratch.h"
+#include "radio/ax25.h"
+#include "radio/fskrx.h"
+#include "driver/bk4819.h"
+#include "store/calib.h"                 /* POWER_HIGH, POWER_LOW */
+#define APP_BT 1                         /* under BLUETOOTH: the system lends the app the Bluetooth link */
+#include "app/btpair.h"
+#include "bt/bt.h"
+#include "app/monitor.h"
+
+#define APP_VERSION "0.2"
+#define APP_SYSTEM  "1.0.22"
+#define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
+
+/* ------------------------------------------------------------------ sizes */
+#define FRAME_MAX   330u                 /* AX.25: 10 addresses (70), control, PID, 256 information + spare */
+#define FRAME_MIN   15u                  /* two addresses and a control byte: SABM, UA, RR ... */
+#define AIR_MAX     (FRAME_MAX + 2u)     /* with the FCS */
+#define QN          16u                  /* frames waiting for the air */
+#define BURST_MAX   8u                   /* frames in one key-up at most */
+#define BURST_MS    8000u                /* and air time in one key-up at most */
+#define BT_RING     2048u                /* Bluetooth bytes between the stack's callback and the tick */
+#define READ_MAX    64u
+#define DRAIN_MAX   16u                  /* cable reads per tick */
+#define RX_FULL_WORDS 4u                 /* FSKRX's "almost full" interrupt: 4 FIFO words */
+#define RX_LEN      250u                 /* FSKRX_LEN: bytes after a sync word, then it is armed again */
+#define RX_TAIL_MS  400u
+#define RX_FLIP_MS  1500u
+#define QUIET_MS    40u                  /* the cable quiet this long before a key-up (the host's burst is in) */
+#define BT_QUIET_MS 20u
+#define DEDUP_MS    300u                 /* the same frame from two of the four receivers */
+
+#define LINK_CABLE  0u
+#define LINK_BT     1u
+
+#define KISS_FEND   0xC0u
+#define KISS_FESC   0xDBu
+#define KISS_TFEND  0xDCu
+#define KISS_TFESC  0xDDu
+#define KISS_DATA   0x00u
+#define KISS_TXDELAY 0x01u
+#define KISS_P      0x02u
+#define KISS_SLOT   0x03u
+#define KISS_TXTAIL 0x04u
+#define KISS_FULLDUP 0x05u
+#define KISS_SETHW  0x06u
+#define KISS_ACKMODE 0x0Cu
+#define KISS_READY  0x0Fu
+
+#define CONF_KEY    0x4B544E43u          /* "KTNC" */
+
+/* SETHARDWARE sub-commands, MeshCore's numbers; the answer is the command | 0x80 */
+#define HW_SET_RADIO    0x09u            /* freq Hz (4) [, bandwidth Hz (4) [, SF, CR: ignored]] -> Radio */
+#define HW_SET_TX_POWER 0x0Au            /* dBm (1) -> TxPower */
+#define HW_GET_RADIO    0x0Bu            /* -> freq Hz (4), bandwidth Hz (4), SF 0, CR 0 */
+#define HW_GET_TX_POWER 0x0Cu            /* -> dBm (1), nominal: 37 high, 30 low */
+#define HW_GET_RSSI     0x0Du            /* -> dBm (1, signed) */
+#define HW_IS_BUSY      0x0Eu            /* -> 1 busy, 0 free */
+#define HW_GET_VERSION  0x11u            /* -> version (1), 0 */
+#define HW_GET_STATS    0x12u            /* -> received (4), sent (4), FCS errors (4) */
+#define HW_GET_BATTERY  0x13u            /* -> mV (2) */
+#define HW_GET_NAME     0x16u            /* -> text */
+#define HW_PING         0x17u            /* -> nothing */
+#define HW_GET_CAPS     0x1Bu            /* -> feature bits (4): none of MeshCore's */
+#define HW_ERROR        0xF1u            /* + code */
+#define HW_ERR_LENGTH   0x01u
+#define HW_ERR_PARAM    0x02u
+#define HW_ERR_UNKNOWN  0x05u
+#define HW_VERSION      1u
+#define DBM_HIGH        37               /* about 5 W: the radio has two levels, not dBm */
+#define DBM_LOW         30               /* about 1 W */
+#define DBM_SPLIT       34               /* a request this high or above is HIGH */
+#define BW_NARROW_MAX   18750u           /* Hz: up to here NARROW (12.5 kHz), above WIDE (25 kHz) */
+#define BW_MAX          50000u
+
+/* ------------------------------------------------------------------ the scratch RAM */
+typedef struct {
+	uint16_t len;                        /* with the FCS; 0: free */
+	uint8_t  link, ack;                  /* where it came from; ACKMODE */
+	uint8_t  id[2];
+	uint8_t  d[AIR_MAX];
+} Slot_t;
+
+typedef struct {
+	uint8_t  buf[FRAME_MAX + 3u];        /* the frame being read (ACKMODE: 2 id bytes first) */
+	uint16_t pos;
+	uint8_t  cmd;
+	bool     in, got_cmd, esc, over;
+} Kiss_t;
+
+typedef struct {                         /* one HDLC receiver: one of the four byte and bit orders */
+	uint8_t  buf[AIR_MAX];
+	uint16_t n;
+	uint8_t  sr, byte, bits, ones;
+	bool     last, in;
+} Hdlc_t;
+
+typedef struct {
+	volatile uint16_t bt_w, bt_r;        /* the callback writes bt_w, the tick bt_r */
+	volatile uint8_t  bt_lost;           /* bytes were dropped: the callback takes none until the ring is read empty */
+	uint8_t  bt_ring[BT_RING];
+	Kiss_t   kiss[2];
+	Slot_t   q[QN];
+	Hdlc_t   rx[4];
+	uint8_t  rx_out[AIR_MAX];
+	uint8_t  esc[2u * AIR_MAX + 8u];
+} Work_t;
+
+/* ------------------------------------------------------------------ the app's own RAM (kept small) */
+static Work_t  *W;
+static const SerialFeature_t *s_ser;
+static bool     s_open, s_claimed, s_bt, s_redraw, s_keyed;
+static uint8_t  s_head, s_count;         /* the queue: oldest slot, how many */
+static uint8_t  s_rxmode, s_check, s_ready;
+static uint16_t s_txdelay, s_slot;  /* ms */
+static uint8_t  s_persist;
+static bool     s_fulldup;
+static uint32_t s_next, s_cable_ms, s_bt_ms, s_draw_ms;
+static const char *s_why;
+static uint32_t s_rx, s_tx, s_in, s_drop, s_bad, s_den;
+static uint16_t s_dedup_crc, s_dedup_len;
+static uint32_t s_dedup_ms;
+/* receive state */
+static bool     s_rx_on, s_inv, s_in_packet;
+static uint16_t s_words;
+static uint32_t s_rx_t;
+static char     s_heard[22];
+static char     s_pair[22];
+/* the host tuned the radio: the VFO as it was, back on EXIT */
+static bool     s_tuned;
+static Vfo_t    s_vfo_was;
+
+static void rx_arm(void);
+
+/* ------------------------------------------------------------------ helpers */
+static uint16_t fcs(const uint8_t *p, unsigned n)   /* CRC-16/X.25, as AX.25 sends it, low byte first */
+{
+	uint16_t c = 0xFFFFu;
+
+	while (n--) {
+		c ^= *p++;
+		for (int k = 0; k < 8; k++)
+			c = (c & 1u) ? (uint16_t)(c >> 1 ^ 0x8408u) : (uint16_t)(c >> 1);
+	}
+	return (uint16_t)~c;
+}
+
+static const StorageFeature_t *store(void)
+{
+	const StorageFeature_t *st = (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, APPDATA_FEATURE_REV);
+	return st && st->size >= sizeof *st ? st : 0;
+}
+
+static void conf_save(void)
+{
+	const StorageFeature_t *st = store();
+	uint8_t c[3] = { s_rxmode, s_check, s_ready };
+
+	if (st)
+		st->save(CONF_KEY, c, sizeof c);
+}
+
+/* An AX.25 frame as AX.25 says: 2 to 10 addresses (the last with bit 0 set), letters, digits and spaces in the call
+ * signs, then at least a control byte. Bytes lost on the way make most broken frames fail here; the FCS this TNC adds
+ * would otherwise make them look good on the air. */
+static bool ax25_ok(const uint8_t *f, unsigned n)
+{
+	unsigned a = 0;
+
+	for (;;) {
+		if ((a + 1u) * 7u > n || a >= 10u)
+			return false;
+		for (unsigned i = 0; i < 6u; i++) {
+			uint8_t c = f[a * 7u + i];
+			if (c & 1u)
+				return false;
+			c >>= 1;
+			if (!(c == ' ' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')))
+				return false;
+		}
+		if (f[a * 7u + 6u] & 1u)
+			break;
+		a++;
+	}
+	return a >= 1u && (a + 1u) * 7u < n;  /* two addresses at least, and a control byte */
+}
+
+/* ------------------------------------------------------------------ to the host */
+static void link_write(uint8_t link, const uint8_t *b, unsigned n)
+{
+	if (link == LINK_CABLE) {
+		if (s_claimed && s_ser)
+			s_ser->write(b, (uint16_t)n);
+	} else if (s_bt && BT_IsConnected())
+		BT_Send(b, (uint16_t)n);
+}
+
+static void kiss_out(uint8_t link, uint8_t cmd, const uint8_t *d, unsigned n)
+{
+	uint8_t *e = W->esc;
+	unsigned k = 0;
+
+	e[k++] = KISS_FEND;
+	e[k++] = cmd;
+	for (unsigned i = 0; i < n; i++) {
+		if (d[i] == KISS_FEND)
+			e[k++] = KISS_FESC, e[k++] = KISS_TFEND;
+		else if (d[i] == KISS_FESC)
+			e[k++] = KISS_FESC, e[k++] = KISS_TFESC;
+		else
+			e[k++] = d[i];
+	}
+	e[k++] = KISS_FEND;
+	link_write(link, e, k);
+}
+
+static void ready(uint8_t link)
+{
+	static const uint8_t r[4] = { KISS_FEND, KISS_READY, 0x01u, KISS_FEND };
+	if (s_ready)
+		link_write(link, r, sizeof r);
+}
+
+/* ------------------------------------------------------------------ radio control (SETHARDWARE) */
+static void put32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void hw_reply(uint8_t link, uint8_t code, const uint8_t *d, unsigned n)
+{
+	uint8_t r[24];
+
+	if (n > sizeof r - 1u)
+		n = sizeof r - 1u;
+	r[0] = code;
+	for (unsigned i = 0; i < n; i++)
+		r[1u + i] = d[i];
+	kiss_out(link, KISS_SETHW, r, n + 1u);
+}
+
+static void hw_error(uint8_t link, uint8_t e)
+{
+	hw_reply(link, HW_ERROR, &e, 1u);
+}
+
+static const Vfo_t *vfo(void)
+{
+	const Vfo_t *v = APP_Vfo();
+	return v ? v : &gVfo;
+}
+
+static void hw_radio(uint8_t link)
+{
+	const Vfo_t *v = vfo();
+	uint8_t d[10];
+
+	put32(d, v->freq * 10u);
+	put32(d + 4, v->narrow ? 12500u : 25000u);
+	d[8] = d[9] = 0;                     /* LoRa's SF and CR: none here */
+	hw_reply(link, (uint8_t)(HW_GET_RADIO | 0x80u), d, sizeof d);
+}
+
+static void hw_power(uint8_t link)
+{
+	uint8_t d = (uint8_t)(vfo()->power == POWER_LOW ? DBM_LOW : DBM_HIGH);
+	hw_reply(link, (uint8_t)(HW_GET_TX_POWER | 0x80u), &d, 1u);
+}
+
+/* the first change: the side the user had selected, kept to be put back */
+static void radio_take(void)
+{
+	if (s_tuned)
+		return;
+	APP_OwnSide();
+	s_vfo_was = gVfo;
+	APP_HoldSaves(true);
+	s_tuned = true;
+}
+
+static void radio_apply(void)
+{
+	RADIO_Apply();
+	if (s_open && !s_keyed)
+		rx_arm();                        /* RADIO_Apply sets the chip up for voice */
+	s_redraw = true;
+}
+
+static void hw_cmd(uint8_t link, const uint8_t *f, unsigned n, bool over)
+{
+	uint8_t d[12];
+
+	if (over || n < 1u) {
+		hw_error(link, HW_ERR_LENGTH);
+		return;
+	}
+	switch (f[0]) {
+	case HW_SET_RADIO: {
+		uint32_t f10, bw = 0;
+		if (n < 5u) {
+			hw_error(link, HW_ERR_LENGTH);
+			return;
+		}
+		f10 = (get32(f + 1) + 5u) / 10u;    /* Hz to the radio's 10 Hz */
+		if (n >= 9u)
+			bw = get32(f + 5);           /* 0: as it is */
+		if (!FREQ_OK(f10) || bw > BW_MAX) {
+			hw_error(link, HW_ERR_PARAM);
+			return;
+		}
+		radio_take();
+		gVfo.freq = f10;
+		gVfo.tx_freq = 0;                /* simplex, as packet is */
+		gVfo.rx_only = false;
+		gVfo.rx_tone = gVfo.tx_tone = 0;
+		gVfo.mod = MOD_FM;
+		gVfo.wfm = false;
+		gVfo.ptt_id = 0;
+		if (bw)
+			gVfo.narrow = bw <= BW_NARROW_MAX;
+		radio_apply();
+		hw_radio(link);
+		return;
+	}
+	case HW_SET_TX_POWER:
+		if (n < 2u) {
+			hw_error(link, HW_ERR_LENGTH);
+			return;
+		}
+		radio_take();
+		gVfo.power = (int8_t)f[1] >= DBM_SPLIT ? POWER_HIGH : POWER_LOW;
+		radio_apply();
+		hw_power(link);
+		return;
+	case HW_GET_RADIO:
+		hw_radio(link);
+		return;
+	case HW_GET_TX_POWER:
+		hw_power(link);
+		return;
+	case HW_GET_RSSI: {
+		int dbm = (int)RADIO_Rssi() / 2 - 160;
+		d[0] = (uint8_t)(int8_t)(dbm < -128 ? -128 : dbm > 127 ? 127 : dbm);
+		hw_reply(link, (uint8_t)(HW_GET_RSSI | 0x80u), d, 1u);
+		return;
+	}
+	case HW_IS_BUSY:
+		d[0] = RADIO_Carrier() || s_in_packet ? 1u : 0u;
+		hw_reply(link, (uint8_t)(HW_IS_BUSY | 0x80u), d, 1u);
+		return;
+	case HW_GET_VERSION:
+		d[0] = HW_VERSION;
+		d[1] = 0;
+		hw_reply(link, (uint8_t)(HW_GET_VERSION | 0x80u), d, 2u);
+		return;
+	case HW_GET_STATS:
+		put32(d, s_rx);
+		put32(d + 4, s_tx);
+		put32(d + 8, s_bad);
+		hw_reply(link, (uint8_t)(HW_GET_STATS | 0x80u), d, 12u);
+		return;
+	case HW_GET_BATTERY: {
+		uint16_t mv = BATTERY_Millivolts();
+		d[0] = (uint8_t)mv;
+		d[1] = (uint8_t)(mv >> 8);
+		hw_reply(link, (uint8_t)(HW_GET_BATTERY | 0x80u), d, 2u);
+		return;
+	}
+	case HW_GET_NAME: {
+		static const char name[] = "UV-5R MINI KISS TNC";
+		hw_reply(link, (uint8_t)(HW_GET_NAME | 0x80u), (const uint8_t *)name, sizeof name - 1u);
+		return;
+	}
+	case HW_PING:
+		hw_reply(link, (uint8_t)(HW_PING | 0x80u), 0, 0);
+		return;
+	case HW_GET_CAPS:
+		put32(d, 0);
+		hw_reply(link, (uint8_t)(HW_GET_CAPS | 0x80u), d, 4u);
+		return;
+	default:
+		hw_error(link, HW_ERR_UNKNOWN);
+		return;
+	}
+}
+
+/* ------------------------------------------------------------------ from the host */
+static void frame_end(uint8_t link, Kiss_t *k)
+{
+	uint8_t port = (uint8_t)(k->cmd >> 4), c = (uint8_t)(k->cmd & 0x0Fu);
+	const uint8_t *f = k->buf;
+	unsigned n = k->pos, skip = 0;
+	Slot_t *s;
+
+	if (k->cmd == 0xFFu || port != 0u)
+		return;                          /* RETURN, or another port: not ours */
+	if (c == KISS_SETHW) {
+		hw_cmd(link, f, n, k->over);
+		return;
+	}
+	if (c != KISS_DATA && c != KISS_ACKMODE) {
+		if (n >= 1u) {
+			uint8_t v = f[0];
+			switch (c) {
+			case KISS_TXDELAY: s_txdelay = (uint16_t)(v * 10u); break;
+			case KISS_P:       s_persist = v; break;
+			case KISS_SLOT:    s_slot = (uint16_t)(v * 10u); break;
+			case KISS_TXTAIL:  break;    /* the tail is RADIO_SendAfsk's own three flags */
+			case KISS_FULLDUP: s_fulldup = v != 0u; break;
+			default: break;
+			}
+			s_redraw = true;
+		}
+		return;
+	}
+	s_in++;
+	if (c == KISS_ACKMODE)
+		skip = 2u;
+	if (k->over || n < skip + FRAME_MIN || (s_check && !ax25_ok(f + skip, n - skip))) {
+		s_drop++;
+		ready(link);
+		s_redraw = true;
+		return;
+	}
+	if (s_count >= QN) {                 /* full: the host sends it again */
+		s_drop++;
+		ready(link);
+		s_redraw = true;
+		return;
+	}
+	s = &W->q[(s_head + s_count) % QN];
+	n -= skip;
+	for (unsigned i = 0; i < n; i++)
+		s->d[i] = f[skip + i];
+	{
+		uint16_t x = fcs(s->d, n);
+		s->d[n] = (uint8_t)x;
+		s->d[n + 1u] = (uint8_t)(x >> 8);
+	}
+	s->len = (uint16_t)(n + 2u);
+	s->link = link;
+	s->ack = c == KISS_ACKMODE;
+	s->id[0] = f[0];
+	s->id[1] = f[1];
+	if (!s_count)
+		s_next = gAppsUptimeMs;          /* channel access starts now */
+	s_count++;
+	s_redraw = true;
+}
+
+static void kiss_byte(uint8_t link, uint8_t b)
+{
+	Kiss_t *k = &W->kiss[link];
+
+	if (b == KISS_FEND) {
+		if (k->in && k->got_cmd)
+			frame_end(link, k);
+		k->in = true;
+		k->got_cmd = k->esc = k->over = false;
+		k->pos = 0;
+		return;
+	}
+	if (!k->in)
+		return;                          /* between frames, or after lost bytes: up to the next FEND */
+	if (b == KISS_FESC) {
+		k->esc = true;
+		return;
+	}
+	if (k->esc) {
+		k->esc = false;
+		b = b == KISS_TFEND ? KISS_FEND : b == KISS_TFESC ? KISS_FESC : b;
+	}
+	if (!k->got_cmd) {
+		k->cmd = b;
+		k->got_cmd = true;
+		return;
+	}
+	if (k->pos < sizeof k->buf)
+		k->buf[k->pos++] = b;
+	else
+		k->over = true;
+}
+
+static void kiss_resync(uint8_t link)
+{
+	W->kiss[link].in = false;            /* what was being read is incomplete: wait for the next FEND */
+}
+
+/* Bluetooth's callback: it only keeps the bytes. */
+static void bt_receive(const uint8_t *d, uint16_t n)
+{
+	Work_t *w = W;
+
+	if (!w)
+		return;
+	for (uint16_t i = 0; i < n; i++) {
+		uint16_t nx = (uint16_t)((w->bt_w + 1u) % BT_RING);
+		if (w->bt_lost || nx == w->bt_r) {
+			w->bt_lost = 1;
+			return;
+		}
+		w->bt_ring[w->bt_w] = d[i];
+		w->bt_w = nx;
+	}
+}
+
+/* ------------------------------------------------------------------ receive: the BK4819's FSK FIFO, our own HDLC */
+static void rx_arm(void)
+{
+	if (s_rxmode)
+		FSKRX_SetSync(s_inv ? 0x0101u : 0xFEFEu, s_inv ? 0x0101u : 0xFEFEu);
+	else
+		FSKRX_SetSync(0, 0);
+	FSKRX_Start(s_rxmode);               /* the chip armed as the system's APRS receiver arms it */
+	BK4819_TakeFlags(BK4819_INT_FSK_RX);
+	s_rx_on = true;
+	s_in_packet = false;
+	s_words = 0;
+	s_rx_t = gAppsUptimeMs;
+}
+
+static void rx_stop(void)
+{
+	if (s_rx_on)
+		FSKRX_Stop();
+	s_rx_on = false;
+}
+
+static void hdlc_init(Hdlc_t *r)
+{
+	r->n = 0;
+	r->sr = r->byte = r->bits = r->ones = 0;
+	r->last = false;
+	r->in = false;
+}
+
+/* one line level; returns a frame's length (FCS checked and left off) when one ends */
+static unsigned hdlc_bit(Hdlc_t *r, bool level)
+{
+	uint8_t bit = level == r->last;      /* NRZI: no change is a 1 */
+
+	r->last = level;
+	r->sr = (uint8_t)(r->sr >> 1 | bit << 7);
+	if (r->sr == 0x7Eu) {
+		unsigned got = 0;
+		if (r->in && r->n >= FRAME_MIN + 2u && r->bits == 7u
+		    && fcs(r->buf, r->n - 2u) == (uint16_t)(r->buf[r->n - 2u] | r->buf[r->n - 1u] << 8))
+			got = r->n - 2u;
+		else if (r->in && r->n >= FRAME_MIN + 2u && r->bits == 7u)
+			s_bad++;
+		r->in = true;
+		r->n = 0;
+		r->bits = r->ones = 0;
+		return got;
+	}
+	if (!r->in)
+		return 0;
+	if (bit) {
+		if (++r->ones >= 7u) {           /* abort, or the line went idle */
+			r->in = false;
+			return 0;
+		}
+	} else {
+		if (r->ones == 5u) {             /* the stuffed 0 */
+			r->ones = 0;
+			return 0;
+		}
+		r->ones = 0;
+	}
+	r->byte = (uint8_t)(r->byte >> 1 | bit << 7);
+	if (++r->bits == 8u) {
+		r->bits = 0;
+		if (r->n >= AIR_MAX) {
+			r->in = false;
+			return 0;
+		}
+		r->buf[r->n++] = r->byte;
+	}
+	return 0;
+}
+
+static void heard(const uint8_t *f, unsigned n)
+{
+	char t[96];
+	unsigned l = AX25_ToText(f, n, t, sizeof t), i;
+
+	for (i = 0; i < l && i < sizeof s_heard - 1u; i++)
+		s_heard[i] = t[i] >= 'a' && t[i] <= 'z' ? (char)(t[i] - 32) : t[i];
+	s_heard[i] = 0;
+}
+
+static void rx_frame(const uint8_t *f, unsigned n)
+{
+	uint16_t c = fcs(f, n);
+
+	if (c == s_dedup_crc && n == s_dedup_len && gAppsUptimeMs - s_dedup_ms < DEDUP_MS)
+		return;                          /* the same frame from another of the four orders */
+	s_dedup_crc = c;
+	s_dedup_len = (uint16_t)n;
+	s_dedup_ms = gAppsUptimeMs;
+	s_rx++;
+	heard(f, n);
+	kiss_out(LINK_CABLE, KISS_DATA, f, n);
+	kiss_out(LINK_BT, KISS_DATA, f, n);
+	s_redraw = true;
+}
+
+static void rx_byte(unsigned k, uint8_t b)
+{
+	for (int i = 0; i < 8; i++) {
+		int bit = (k & 1u) ? (b >> i & 1) : (b >> (7 - i) & 1);
+		unsigned got = hdlc_bit(&W->rx[k], bit != 0);
+		if (got) {
+			for (unsigned j = 0; j < got; j++)
+				W->rx_out[j] = W->rx[k].buf[j];
+			rx_frame(W->rx_out, got);
+		}
+	}
+}
+
+static void rx_word(uint16_t w)
+{
+	uint8_t hi = (uint8_t)(w >> 8), lo = (uint8_t)w;
+
+	s_words++;
+	for (unsigned k = 0; k < 4u; k++) {  /* k bit 1: low byte first; k bit 0: low bit first */
+		rx_byte(k, (k & 2u) ? lo : hi);
+		rx_byte(k, (k & 2u) ? hi : lo);
+	}
+}
+
+static void rx_poll(void)
+{
+	uint16_t f;
+
+	if (!s_rx_on)
+		return;
+	if ((BK4819_ReadRegister(BK4819_REG_3F) & BK4819_INT_FSK_RX) != BK4819_INT_FSK_RX || !(BK4819_ReadRegister(BK4819_REG_58) & 1u)) {
+		rx_arm();                        /* the system took the chip back (RADIO_Apply, the DTMF decoder) */
+		return;
+	}
+	f = BK4819_TakeFlags(BK4819_INT_FSK_RX);
+	if (f & BK4819_INT_FSK_SYNC) {
+		s_in_packet = true;
+		s_words = 0;
+		s_rx_t = gAppsUptimeMs;
+		for (unsigned k = 0; k < 4u; k++)
+			hdlc_init(&W->rx[k]);
+	}
+	if (f & BK4819_INT_FSK_FULL) {
+		s_rx_t = gAppsUptimeMs;
+		for (unsigned i = 0; i < RX_FULL_WORDS; i++)
+			rx_word(BK4819_ReadRegister(BK4819_REG_5F));
+	}
+	if (f & BK4819_INT_FSK_RX_DONE) {
+		while (s_words < (RX_LEN + 1u) / 2u)
+			rx_word(BK4819_ReadRegister(BK4819_REG_5F));
+		rx_arm();
+	} else if (s_in_packet && gAppsUptimeMs - s_rx_t > RX_TAIL_MS) {
+		for (unsigned i = 0; i < 8u; i++)
+			rx_word(BK4819_ReadRegister(BK4819_REG_5F));
+		rx_arm();
+	} else if (!s_in_packet && s_rxmode && gAppsUptimeMs - s_rx_t > RX_FLIP_MS) {
+		s_inv = !s_inv;                  /* 1200/2400: the two sync words take turns */
+		rx_arm();
+	}
+}
+
+/* ------------------------------------------------------------------ transmit */
+static void queue_drop_all(void)
+{
+	while (s_count) {
+		Slot_t *s = &W->q[s_head];
+		ready(s->link);
+		s->len = 0;
+		s_head = (uint8_t)((s_head + 1u) % QN);
+		s_count--;
+		s_den++;
+	}
+}
+
+/* every queued frame (up to BURST_MAX / BURST_MS) in one key-up, keyed and unkeyed in this call as the APRS app does */
+static void burst(void)
+{
+	unsigned pre = ((uint32_t)s_txdelay * 3u + 19u) / 20u, sent = 0;   /* one flag is 6.67 ms */
+	uint32_t ms = 0;
+
+	if (pre < 4u)
+		pre = 4u;
+	if (pre > 150u)
+		pre = 150u;
+	while (s_count && sent < BURST_MAX) {
+		Slot_t *s = &W->q[s_head];
+		uint32_t t = ((uint32_t)s->len * 10u + pre * 8u + 24u) * 1000u / 1200u;   /* bits with stuffing room */
+		if (sent && ms + t > BURST_MS)
+			break;
+		if (!RADIO_SendAfsk(s->d, s->len, pre)) {
+			s_why = "SEND FAILED";
+			break;
+		}
+		SYSTEM_WatchdogClear();
+		ms += t;
+		s_tx++;
+		if (s->ack)
+			kiss_out(s->link, KISS_ACKMODE, s->id, 2u);
+		ready(s->link);
+		s->len = 0;
+		s_head = (uint8_t)((s_head + 1u) % QN);
+		s_count--;
+		sent++;
+		pre = 4u;                        /* between frames: a few flags */
+	}
+	RADIO_EndTx();
+	s_keyed = false;
+	rx_arm();
+	s_next = gAppsUptimeMs + s_slot;     /* the next burst waits its turn */
+	s_redraw = true;
+}
+
+static void channel_access(void)
+{
+	uint32_t now = gAppsUptimeMs;
+
+	if (!s_count || (int32_t)(now - s_next) < 0)
+		return;
+	if (now - s_cable_ms < QUIET_MS || now - s_bt_ms < BT_QUIET_MS) {
+		s_next = now + 10u;              /* the host is still sending: let the burst come in whole */
+		return;
+	}
+	if (!s_fulldup) {
+		if (RADIO_Carrier() || s_in_packet) {
+			s_next = now + s_slot;       /* busy: try again a slot later */
+			return;
+		}
+		if (s_persist < 255u && (unsigned)Random(256) > s_persist) {
+			s_next = now + s_slot;
+			return;
+		}
+	}
+	APP_OwnSide();                       /* dual watch may be looking at the other side */
+	if ((s_why = RADIO_TxRefusal()) != 0) {
+		queue_drop_all();                /* the band, the TX lock, calibration ...: it will not change by waiting */
+		s_redraw = true;
+		return;
+	}
+	rx_stop();
+	{
+		uint16_t tone = gVfo.tx_tone;    /* no sub-audio tone or PTT ID over packet, as the APRS app sends */
+		uint8_t  pid = gVfo.ptt_id;
+		bool ok;
+
+		gVfo.tx_tone = 0;
+		gVfo.ptt_id = 0;
+		ok = RADIO_StartTx();
+		if (ok) {
+			s_keyed = true;
+			s_why = 0;
+			burst();
+		}
+		gVfo.tx_tone = tone;
+		gVfo.ptt_id = pid;
+		if (!ok) {
+			s_why = "TX REFUSED";
+			rx_arm();
+			queue_drop_all();
+			s_redraw = true;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ screen */
+static char *put(char *o, const char *s) { while (*s) *o++ = *s++; *o = 0; return o; }
+static char *num(char *o, uint32_t v) { return PutInt(o, (int)v); }
+
+static void draw(bool full)
+{
+	char b[32], *o;
+	const Vfo_t *v = APP_Vfo();
+
+	if (full)
+		Clear("KISS TNC", "");
+	o = v ? APPS_FormatMhz(b, v->freq) : put(b, "?");
+	if (v) {
+		o = put(o, v->narrow ? " N" : " W");
+		o = put(o, v->power == POWER_LOW ? " LOW" : " HIGH");
+	}
+	put(o, s_tuned ? " HOST" : "");
+	Print(0, b, COLOR_ACCENT);
+
+	o = put(b, "CABLE ");
+	o = put(o, !s_ser ? "NONE" : s_claimed ? "OPEN" : "BUSY");
+	o = put(o, "  BT ");
+	put(o, !s_bt ? "NONE" : BT_IsConnected() ? "LINK" : "WAIT");
+	Print(1, b, COLOR_TEXT);
+
+	o = put(b, "TD");
+	o = num(o, s_txdelay);
+	o = put(o, " P");
+	o = num(o, s_persist);
+	o = put(o, " SL");
+	o = num(o, s_slot);
+	put(o, s_fulldup ? " FD" : "");
+	Print(2, b, COLOR_DIM);
+
+	o = put(b, s_keyed ? "SENDING" : s_count ? "WAITING" : s_in_packet ? "HEARING" : "IDLE");
+	o = put(o, "  QUEUE ");
+	num(o, s_count);
+	Print(3, b, s_keyed ? COLOR_TX : s_in_packet ? COLOR_RX : COLOR_TEXT);
+
+	o = put(b, "RX ");
+	o = num(o, s_rx);
+	o = put(o, "  TX ");
+	num(o, s_tx);
+	Print(4, b, COLOR_TEXT);
+
+	o = put(b, "IN ");
+	o = num(o, s_in);
+	o = put(o, "  DROP ");
+	num(o, s_drop);
+	Print(5, b, s_drop ? COLOR_WARN : COLOR_TEXT);
+
+	o = put(b, "BAD FCS ");
+	o = num(o, s_bad);
+	o = put(o, "  DENY ");
+	num(o, s_den);
+	Print(6, b, s_den ? COLOR_WARN : COLOR_DIM);
+
+	Print(7, s_heard, COLOR_INFO);
+	if (s_why)
+		Print(8, s_why, COLOR_WARN);
+	else {
+		o = put(b, s_rxmode ? "2400 " : "1800 ");
+		o = put(o, s_check ? "AX25 CHECK" : "ANY FRAME");
+		put(o, s_ready ? " READY" : "");
+		Print(8, b, COLOR_DIM);
+	}
+	Print(9, s_pair[0] && s_pair[0] != '5' ? s_pair : "* MODE 1 CHK 5 PAIR", COLOR_DIM);
+}
+
+/* ------------------------------------------------------------------ the app */
+static void enter(void)
+{
+	uint32_t len = 0;
+	uint8_t c[3] = { 0, 1, 0 };
+	const StorageFeature_t *st = store();
+
+	W = (Work_t *)(void *)SCRATCH_Get(&len);
+	if (len < sizeof(Work_t))
+		W = 0;
+	if (W) {
+		uint8_t *p = (uint8_t *)W;
+		for (uint32_t i = 0; i < sizeof(Work_t); i++)
+			p[i] = 0;
+	}
+	if (st)
+		st->load(CONF_KEY, c, sizeof c);
+	s_rxmode = c[0] & 1u;
+	s_check = c[1] ? 1u : 0u;
+	s_ready = c[2] ? 1u : 0u;
+	s_txdelay = 300u;                    /* until the host says (KISS TXDELAY 30) */
+	s_persist = 63u;
+	s_slot = 100u;
+	s_fulldup = false;
+	s_head = s_count = 0;
+	s_keyed = false;
+	s_rx = s_tx = s_in = s_drop = s_bad = s_den = 0;
+	s_why = W ? 0 : "NO SCRATCH RAM";
+	s_heard[0] = 0;
+	s_pair[0] = '5';
+	s_pair[1] = 0;
+	s_cable_ms = s_bt_ms = gAppsUptimeMs - 1000u;
+	s_dedup_len = 0;
+	s_tuned = false;
+	s_open = W != 0;
+	{
+		const SerialFeature_t *f = (const SerialFeature_t *)SYS_Feature(SYS_FEATURE_SERIAL, SERIAL_FEATURE_REV);
+		const uint16_t need = (uint16_t)(offsetof(SerialFeature_t, release) + sizeof(f->release));
+		s_ser = f && f->size >= need ? f : 0;
+	}
+	s_claimed = s_open && s_ser && s_ser->claim();
+	s_bt = s_open && BT_IsAvailable();
+	BTPAIR_Enter();
+	if (s_bt)
+		BT_Init(bt_receive);
+	s_inv = false;
+	if (s_open)
+		rx_arm();
+	s_redraw = true;
+	s_draw_ms = 0;
+}
+
+static void leave(void)
+{
+	if (s_keyed)
+		RADIO_EndTx();
+	s_keyed = false;
+	rx_stop();
+	FSKRX_SetSync(0, 0);
+	if (s_tuned) {
+		gVfo = s_vfo_was;                /* the host's frequency, bandwidth and power were for this app only */
+		RADIO_Apply();
+		APP_HoldSaves(false);
+		s_tuned = false;
+	}
+	BTPAIR_Leave();
+	if (s_bt) {
+#if MON_ENABLE
+		if (gMonBt) {
+			BT_Init(MON_BtReceive);      /* the remote control had the link: it gets it back */
+		} else
+#endif
+			BT_Init(0);
+	}
+	if (s_ser && s_claimed)
+		s_ser->release();
+	s_claimed = s_bt = s_open = false;
+	W = 0;
+}
+
+static AppsResult_t key(KEY_Code_t k)
+{
+	if (BTPAIR_Key(k)) {
+		s_redraw = true;
+		return APPS_STAY;
+	}
+	switch (k) {
+	case KEY_EXIT:
+		return APPS_EXIT;
+	case KEY_STAR:
+		s_rxmode ^= 1u;
+		s_inv = false;
+		if (s_open && !s_keyed)
+			rx_arm();
+		conf_save();
+		break;
+	case KEY_1:
+		s_check ^= 1u;
+		conf_save();
+		break;
+	case KEY_3:
+		s_ready ^= 1u;
+		conf_save();
+		break;
+	case KEY_0:
+		s_rx = s_tx = s_in = s_drop = s_bad = s_den = 0;
+		s_why = 0;
+		break;
+	default:
+		return APPS_STAY;
+	}
+	s_redraw = true;
+	return APPS_STAY;
+}
+
+static AppsResult_t tick(bool full)
+{
+	bool big;
+
+	if (BTPAIR_Tick(s_pair, &big))
+		s_redraw = true;
+	if (!s_open) {
+		if (full)
+			draw(true);
+		return APPS_STAY;
+	}
+	if (!s_keyed) {
+		if (!s_claimed && s_ser && (s_claimed = s_ser->claim()) != 0) {
+			kiss_resync(LINK_CABLE);
+			s_redraw = true;
+		}
+		if (s_claimed) {
+			uint8_t b[READ_MAX];
+			for (unsigned r = 0; r < DRAIN_MAX; r++) {
+				uint16_t n = s_ser->read(b, sizeof b);
+				if (!n)
+					break;
+				s_cable_ms = gAppsUptimeMs;
+				for (uint16_t i = 0; i < n; i++)
+					kiss_byte(LINK_CABLE, b[i]);
+			}
+		}
+		if (s_bt) {
+			uint16_t w = W->bt_w;
+			if (W->bt_r != w)
+				s_bt_ms = gAppsUptimeMs;
+			while (W->bt_r != w) {
+				kiss_byte(LINK_BT, W->bt_ring[W->bt_r]);
+				W->bt_r = (uint16_t)((W->bt_r + 1u) % BT_RING);
+			}
+			if (W->bt_lost && W->bt_r == W->bt_w) {
+				kiss_resync(LINK_BT);    /* some were lost: drop the frame they were in */
+				W->bt_lost = 0;
+				s_drop++;
+			}
+		}
+		rx_poll();
+	}
+	channel_access();
+	if (full || (s_redraw && gAppsUptimeMs - s_draw_ms >= 200u)) {
+		draw(full);
+		s_redraw = false;
+		s_draw_ms = gAppsUptimeMs;
+	}
+	return APPS_STAY;
+}
+
+USER_APP_RX("KISS TNC", enter, key, tick, leave,
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\n* RX 1800/2400\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");

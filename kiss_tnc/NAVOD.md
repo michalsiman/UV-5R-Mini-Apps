@@ -1,0 +1,78 @@
+# KISS TNC: stručný návod
+
+Univerzální KISS TNC pro Open-UV5R-Mini: AX.25 1200 Bd (AFSK Bell 202) pro libovolný KISS program. Spojení s BBS,
+přenos souborů, NET/ROM, APRS. Celé AX.25 dělá program v PC nebo telefonu, rádio je modem a stará se o přístup
+ke kanálu (CSMA). Podrobnosti jsou v `README.md`.
+
+**Stav: experimentální, na rádiu zatím nevyzkoušeno.** Ověřeno v emulátoru firmwaru (vysílání bit po bitu, příjem
+z FSK FIFO, ACKMODE, CSMA, ladění přes KISS). Největší otevřená otázka je, jak dobře FSK modem čipu BK4819 přijímá Bell 202 naživo.
+
+## Instalace a spuštění
+
+1. Na webu projektu otevři **Make an app**, vlož `kiss_tnc.c` a dej Build and install.
+2. Nalaď packetovou frekvenci na vybrané straně (A/B). Aplikace použije její VFO nebo kanál.
+3. **MENU → BLUETOOTH → KISS TNC**. Je v menu Bluetooth, protože jen tam systém půjčí aplikaci Bluetooth. Kabel
+   funguje také.
+4. Připoj PC programovacím kabelem (115200 8N1) nebo přes Bluetooth LE (`tools/ble_serial.py` z repozitáře firmwaru
+   udělá TCP port 5005).
+
+Klávesy: `*` přijímací modem 1200/1800 ↔ 1200/2400, `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
+`5` párování Bluetooth, `0` nulování čítačů, `EXIT` konec.
+
+## Doporučené nastavení hostitele
+
+**PACLEN 128, MAXFRAME (okno) 2, TXDELAY 300 ms, SLOTTIME 100 ms, PERSIST 63.**
+
+Linux, `/etc/ax25/axports`:
+
+```
+uv5r    OK1ABC-1   115200  128     2       UV-5R Mini KISS TNC
+```
+
+```bash
+sudo kissattach /dev/ttyUSB0 uv5r
+```
+
+```bash
+sudo kissparms -p uv5r -t 300 -s 100 -r 63
+```
+
+```bash
+axcall uv5r OK0BBS
+```
+
+## Frekvence, šířka pásma a výkon z PC
+
+Pro ovládání rádia přes KISS neexistuje společný standard. KISS na to vyhrazuje příkaz 6 (SETHARDWARE) a nechává ho
+na každém TNC. Aplikace používá podpříkazy **protokolu KISS modemu MeshCore**, nejúplnější zveřejněné schéma (tabulka
+je v README). Příkazy RNode použít nejde: leží na KISS 1, 2 a 3, tedy TXDELAY, P a SLOTTIME.
+
+* `09` SetRadio: frekvence v Hz a šířka pásma v Hz (12500 úzké, 25000 široké), čísla little endian
+* `0B` GetRadio: přečte frekvenci a šířku pásma
+* `0A` / `0C`: nastaví / přečte výkon v dBm (34 a víc HIGH, méně LOW; čte se 37 nebo 30)
+* dále RSSI, obsazenost kanálu, čítače, baterie, ping
+
+Nastavení platí, dokud je aplikace otevřená. Po EXIT se VFO vrátí, jak bylo, a nic se mezitím neukládá. Na displeji
+je pak `HOST`.
+
+```bash
+python3 tools/kissradio.py /dev/ttyUSB0 set 144.800 --bw 12.5 --power low
+```
+
+```bash
+python3 tools/kissradio.py /dev/ttyUSB0 get
+```
+
+Skript spusť před `kissattach` nebo mezi relacemi. Sériový port může mít otevřený vždy jen jeden program. Přes
+Bluetooth: `tcp:localhost:5005` s `ble_serial.py`.
+
+LinBPQ: `PROTOCOL=KISS`, `KISSOPTIONS=ACKMODE`, `SPEED=115200`, `MAXFRAME=2`, `PACLEN=128` (viz README).
+
+## Omezení
+
+* Příjem dělá FSK modem čipu (1200/1800 nebo 1200/2400 Hz, ne přesně 1200/2200). Na vzduchu to zatím nikdo neověřil.
+* Modem čte 250 B po každém synchronizačním slově. Rámce tedy drž do ~200 B a okno malé (MAXFRAME 1–2).
+* Během vysílání se nečte kabel (vejde se ~540 B). Při MAXFRAME 2 a PACLEN 128 to nevadí.
+* Systém (verze ≤ 1.0.22) čte bajty z kabelu i jako příkazy monitoru. Textový řádek začínající `!` uvnitř dat by se
+  vykonal jako příkaz. Opravu obsahuje `firmware-fixes.diff`. Do té doby použij Bluetooth nebo takové řádky
+  neposílej kabelem.
