@@ -1,5 +1,5 @@
 /* Open-UV5R-Mini: OK FREQS, Czech frequencies in groups: calling and simplex, the OK0 repeaters, the shared and
- * licence-free channels, and air and weather to listen to. MENU on a frequency tunes the VFO of the selected side to
+ * PMR446 channels, and air and weather to listen to. MENU on a frequency tunes the VFO of the selected side to
  * it: a repeater with its shift and its CTCSS tone on transmit, the rest simplex with no tone.
  *
  * A simplex frequency leaves the app for the main screen (APPS_TUNE). APPS_TUNE clears the shift, so a repeater is set
@@ -16,7 +16,7 @@
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.1"
+#define APP_VERSION "1.2"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 
@@ -184,18 +184,16 @@ static const Group_t GROUPS[] = {
 	{ "PREVADECE 70CM",   "PREV 70CM", RPT70,  COUNT(RPT70),  "S LICENCI, TON SAM" },
 	{ "SDILENE KANALY",   "SDILENE",  SHARED, COUNT(SHARED), "VO-R/16, UZKE FM" },
 	{ "PMR446",           "PMR446",   0,      16,            "S UV-5R JEN POSLECH" },
-	{ "LPD433",           "LPD433",   0,      69,            "S UV-5R JEN POSLECH" },
 	{ "LETECTVI",         "LETECTVI", AIR,    COUNT(AIR),    "JEN POSLECH" },
 };
 #define NG ((int)COUNT(GROUPS))
 #define G_PMR 4
-#define G_LPD 5
 
 static int8_t  s_g;                         /* the open group, -1 the group list */
 static uint8_t s_sel, s_top, s_gsel, s_gtop;
 static int8_t  s_typed;                     /* the first of two digits, or -1 */
 static bool    s_full;                      /* the rows changed: draw them all */
-static Ent_t   s_gen;                       /* PMR446 and LPD433 rows are made here */
+static Ent_t   s_gen;                       /* PMR446 rows are made here */
 static char    s_rows[UI_MENU_ROWS][20], s_value[16], s_note[22];
 
 static char *put(char *o, const char *s)
@@ -206,20 +204,15 @@ static char *put(char *o, const char *s)
 	return o;
 }
 
-/* "PMR 1" ... "LPD 69" and their frequencies: 446.00625 + 12.5 kHz a channel, 433.075 + 25 kHz a channel */
+/* "PMR 1" ... "PMR 16": 446.00625 MHz + 12.5 kHz a channel. The only group made here (G_PMR). */
 static const Ent_t *gen(int g, int i)
 {
 	char *o;
 
-	if (g == G_PMR) {
-		s_gen.f = 44600625u + (uint32_t)i * 1250u;
-		s_gen.fl = F_NARROW | F_RX;       /* PMR446: 0.5 W and a fixed antenna */
-		o = put(s_gen.name, "PMR ");
-	} else {
-		s_gen.f = 43307500u + (uint32_t)i * 2500u;
-		s_gen.fl = F_RX;                  /* LPD433: 10 mW */
-		o = put(s_gen.name, "LPD ");
-	}
+	(void)g;
+	s_gen.f = 44600625u + (uint32_t)i * 1250u;
+	s_gen.fl = F_NARROW | F_RX;               /* PMR446: 0.5 W and a fixed antenna */
+	o = put(s_gen.name, "PMR ");
 	s_gen.off = 0;
 	s_gen.tone = 0;
 	PutInt(o, i + 1);
@@ -432,5 +425,5 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_FULL("OK FREQS", enter, key, tick, leave, false, false,
-	"UP/DN  VYBER\nMENU  OTEVRIT/NALADIT\n1-7  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
+	"UP/DN  VYBER\nMENU  OTEVRIT/NALADIT\n1-6  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
 	"U PREVADECE NASTAVI\n POSUN I TON", 0);
