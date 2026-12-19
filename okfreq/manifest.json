@@ -1,0 +1,12 @@
+{
+  "name": "OK FREQS",
+  "title": "OK Frequencies",
+  "version": "1.0",
+  "author": "@michalsiman",
+  "category": "Tools",
+  "description": "Czech frequencies in groups: amateur calling and simplex, the OK0 repeaters on 2 m and 70 cm, the shared channels of VO-R/16, PMR446, LPD433, and air to listen to. MENU tunes the VFO; a repeater gets its shift and CTCSS tone.",
+  "system": "1.0.18",
+  "source": "okfreq.c",
+  "picture": "okfreq.png",
+  "warning": "Tuning does not make transmitting legal. Amateur frequencies need a licence; PMR446, LPD433 and air are receive only with this radio."
+}
