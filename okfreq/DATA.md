@@ -49,5 +49,7 @@ SL and NL, and the Ruzyne Radar frequencies.
 
 ## Shared channels
 
+The names are the app's own: VHF1 to VHF5 and UHF1 to UHF9, numbered up from the lowest frequency in each band. VO-R/16 does not number them.
+
 VO-R/16/05.2020-6 also lists data-only channels (149.125, 149.250, 155.725, 156.150, 448.070, 448.170 MHz); they are not in
 the list. On the 1 W channels set the radio to LOW power. Its LOW output has not been measured.
