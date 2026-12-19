@@ -48,7 +48,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.6"
+#define APP_VERSION "0.7"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -68,7 +68,9 @@
 #define RX_FLIP_MS  1500u
 #define QUIET_MS    40u                  /* the cable quiet this long before a key-up (the host's burst is in) */
 #define BT_QUIET_MS 20u
-#define DEDUP_MS    300u                 /* the same frame from two of the four receivers */
+#define DEDUP_MS    300u                 /* the same frame from two of the receivers */
+#define NRX         8u                   /* receivers: 2 byte orders x 2 bit orders x (NRZI line levels, or bits as they are) */
+#define RAW_WORDS   128u                 /* FIFO words kept of a packet for a dump: 256 bytes, the chip's whole window */
 
 #define LINK_CABLE  0u
 #define LINK_BT     1u
@@ -104,6 +106,7 @@
 #define HW_GET_NAME     0x16u            /* -> text */
 #define HW_PING         0x17u            /* -> nothing */
 #define HW_GET_CAPS     0x1Bu            /* -> feature bits (4): none of MeshCore's */
+#define HW_GET_RAW_RX   0x40u            /* ours: -> words (1), flags per receiver (8), then the FIFO words, little endian */
 #define HW_ERROR        0xF1u            /* + code */
 #define HW_ERR_LENGTH   0x01u
 #define HW_ERR_PARAM    0x02u
@@ -148,6 +151,7 @@ typedef struct {                         /* one HDLC receiver: one of the four b
 	uint16_t n;
 	uint8_t  sr, byte, bits, ones;
 	bool     last, in;
+	uint16_t flags;                      /* flags seen in this packet (diagnostics) */
 } Hdlc_t;
 
 typedef struct {
@@ -156,7 +160,9 @@ typedef struct {
 	uint8_t  bt_ring[BT_RING];
 	Kiss_t   kiss[2];
 	Slot_t   q[QN];
-	Hdlc_t   rx[4];
+	Hdlc_t   rx[NRX];
+	uint16_t raw[RAW_WORDS];             /* this packet's FIFO words, as read */
+	uint16_t raw_last[RAW_WORDS];        /* the last whole packet's, for SETHARDWARE 0x40 */
 	uint8_t  rx_out[AIR_MAX];
 	uint8_t  esc[2u * AIR_MAX + 8u];
 } Work_t;
@@ -178,6 +184,12 @@ static uint32_t s_dedup_ms;
 /* receive state */
 static bool     s_rx_on, s_inv, s_in_packet;
 static uint16_t s_syncs;                 /* sync words the chip's modem found: how far receive gets */
+static uint16_t s_wl, s_fl, s_rawn;      /* the last packet: FIFO words read, most flags one receiver saw, words kept */
+static uint8_t  s_flk[NRX];
+static uint8_t  s_rawview;               /* 9: the last packet's FIFO words on the screen, page 1..; 0 = off */
+#define RAW_ROWS    7u
+#define RAW_PER_ROW 4u
+#define RAW_PAGES   ((RAW_WORDS + RAW_ROWS * RAW_PER_ROW - 1u) / (RAW_ROWS * RAW_PER_ROW))
 static uint16_t s_chip, s_r73_was;       /* REG_00: 0x4819 or 0x4829; REG_73 before this app set it */
 static bool     s_r73_set;
 static uint16_t s_words;
@@ -472,6 +484,20 @@ static void hw_cmd(uint8_t link, const uint8_t *f, unsigned n, bool over)
 	case HW_PING:
 		hw_reply(link, (uint8_t)(HW_PING | 0x80u), 0, 0);
 		return;
+	case HW_GET_RAW_RX: {                /* the last packet's FIFO words: what the chip gave, to find out how to read it */
+		uint8_t *o = W->rx_out;          /* not in use between packets: rx_frame copies into it */
+		unsigned k = 0;
+		o[k++] = (uint8_t)(HW_GET_RAW_RX | 0x80u);
+		o[k++] = (uint8_t)s_rawn;
+		for (unsigned i = 0; i < NRX; i++)
+			o[k++] = s_flk[i];
+		for (unsigned i = 0; i < s_rawn && k + 2u <= AIR_MAX; i++) {
+			o[k++] = (uint8_t)W->raw_last[i];
+			o[k++] = (uint8_t)(W->raw_last[i] >> 8);
+		}
+		kiss_out(link, KISS_SETHW, o, k);
+		return;
+	}
 	case HW_GET_CAPS:
 		put32(d, 0);
 		hw_reply(link, (uint8_t)(HW_GET_CAPS | 0x80u), d, 4u);
@@ -776,17 +802,20 @@ static void hdlc_init(Hdlc_t *r)
 	r->sr = r->byte = r->bits = r->ones = 0;
 	r->last = false;
 	r->in = false;
+	r->flags = 0;
 }
 
 /* one line level; returns a frame's length (FCS checked and left off) when one ends */
-static unsigned hdlc_bit(Hdlc_t *r, bool level)
+static unsigned hdlc_bit(Hdlc_t *r, bool level, bool direct)
 {
-	uint8_t bit = level == r->last;      /* NRZI: no change is a 1 */
+	uint8_t bit = direct ? level : level == r->last;   /* NRZI: no change is a 1; direct: the chip undid it */
 
 	r->last = level;
 	r->sr = (uint8_t)(r->sr >> 1 | bit << 7);
 	if (r->sr == 0x7Eu) {
 		unsigned got = 0;
+		if (r->flags < 0xFFFFu)
+			r->flags++;
 		if (r->in && r->n >= FRAME_MIN + 2u && r->bits == 7u
 		    && fcs(r->buf, r->n - 2u) == (uint16_t)(r->buf[r->n - 2u] | r->buf[r->n - 1u] << 8))
 			got = r->n - 2u;
@@ -853,7 +882,7 @@ static void rx_byte(unsigned k, uint8_t b)
 {
 	for (int i = 0; i < 8; i++) {
 		int bit = (k & 1u) ? (b >> i & 1) : (b >> (7 - i) & 1);
-		unsigned got = hdlc_bit(&W->rx[k], bit != 0);
+		unsigned got = hdlc_bit(&W->rx[k], bit != 0, (k & 4u) != 0);
 		if (got) {
 			for (unsigned j = 0; j < got; j++)
 				W->rx_out[j] = W->rx[k].buf[j];
@@ -866,11 +895,32 @@ static void rx_word(uint16_t w)
 {
 	uint8_t hi = (uint8_t)(w >> 8), lo = (uint8_t)w;
 
+	if (s_words < RAW_WORDS)
+		W->raw[s_words] = w;
 	s_words++;
-	for (unsigned k = 0; k < 4u; k++) {  /* k bit 1: low byte first; k bit 0: low bit first */
+	for (unsigned k = 0; k < NRX; k++) { /* k bit 2: bits as they are; bit 1: low byte first; bit 0: low bit first */
 		rx_byte(k, (k & 2u) ? lo : hi);
 		rx_byte(k, (k & 2u) ? hi : lo);
 	}
+}
+
+/* a packet's end: what it gave, for the screen and the dump */
+static void rx_end(void)
+{
+	if (s_rawview)
+		s_clear = true;                  /* a new packet on the page shown */
+	s_wl = s_words;
+	s_fl = 0;
+	for (unsigned k = 0; k < NRX; k++) {
+		uint16_t n = W->rx[k].flags;
+		s_flk[k] = (uint8_t)(n > 255u ? 255u : n);
+		if (n > s_fl)
+			s_fl = n;
+	}
+	s_rawn = s_words < RAW_WORDS ? s_words : (uint16_t)RAW_WORDS;
+	for (unsigned i = 0; i < s_rawn; i++)
+		W->raw_last[i] = W->raw[i];
+	s_redraw = true;
 }
 
 static void rx_poll(void)
@@ -890,7 +940,7 @@ static void rx_poll(void)
 		s_in_packet = true;
 		s_words = 0;
 		s_rx_t = gAppsUptimeMs;
-		for (unsigned k = 0; k < 4u; k++)
+		for (unsigned k = 0; k < NRX; k++)
 			hdlc_init(&W->rx[k]);
 	}
 	if (f & BK4819_INT_FSK_FULL) {
@@ -901,10 +951,12 @@ static void rx_poll(void)
 	if (f & BK4819_INT_FSK_RX_DONE) {
 		while (s_words < (RX_LEN + 1u) / 2u)
 			rx_word(BK4819_ReadRegister(BK4819_REG_5F));
+		rx_end();
 		rx_arm();
 	} else if (s_in_packet && gAppsUptimeMs - s_rx_t > RX_TAIL_MS) {
 		for (unsigned i = 0; i < 8u; i++)
 			rx_word(BK4819_ReadRegister(BK4819_REG_5F));
+		rx_end();
 		rx_arm();
 	} else if (!s_in_packet && s_rxmode && gAppsUptimeMs - s_rx_t > RX_FLIP_MS) {
 		s_inv = !s_inv;                  /* 1200/2400: the two sync words take turns */
@@ -1152,11 +1204,62 @@ static void draw_list(bool full)
 		Print(9, s_why ? s_why : s_cur > NPRE ? "0-9 TYPE  MENU SET" : "MENU SET  EXIT BACK", s_why ? COLOR_WARN : COLOR_DIM);
 }
 
+static char *hex4(char *o, uint16_t v)
+{
+	for (int i = 12; i >= 0; i -= 4)
+		*o++ = "0123456789ABCDEF"[v >> i & 15u];
+	*o = 0;
+	return o;
+}
+
+/* receive diagnostics for a photo: the words of the last packet the chip's modem synced on, as the FIFO gave them */
+static void draw_raw(bool full)
+{
+	char b[32], *o;
+	unsigned first = (s_rawview - 1u) * RAW_ROWS * RAW_PER_ROW;
+
+	if (full)
+		Clear("RAW RX", "");
+	o = put(b, "P");
+	o = num(o, s_rawview);
+	o = put(o, "/");
+	o = num(o, RAW_PAGES);
+	o = put(o, " W ");
+	o = num(o, s_wl);
+	o = put(o, s_rxmode ? " ALT" : " 1K2");
+	put(o, "    ");
+	Print(0, b, COLOR_ACCENT);
+	for (unsigned h = 0; h < 2u; h++) {
+		o = put(b, h ? "  " : "FL");
+		for (unsigned k = 0; k < 4u; k++) {
+			*o++ = ' ';
+			o = num(o, s_flk[h * 4u + k]);
+		}
+		put(o, "      ");
+		Print(1u + h, b, COLOR_DIM);
+	}
+	for (unsigned row = 0; row < RAW_ROWS; row++) {
+		o = b;
+		for (unsigned c = 0; c < RAW_PER_ROW; c++) {
+			unsigned i = first + row * RAW_PER_ROW + c;
+			if (c)
+				*o++ = ' ';
+			o = i < s_rawn ? hex4(o, W->raw_last[i]) : put(o, "    ");
+		}
+		*o = 0;
+		Print(3u + row, b, COLOR_TEXT);
+	}
+}
+
 static void draw(bool full)
 {
 	char b[32], *o;
 	const Vfo_t *v = APP_Vfo();
 
+	if (s_rawview) {
+		draw_raw(full);
+		return;
+	}
 	if (s_list) {
 		draw_list(full);
 		return;
@@ -1189,8 +1292,10 @@ static void draw(bool full)
 
 	o = put(b, "RX ");
 	o = num(o, s_rx);
-	o = put(o, "  TX ");
-	num(o, s_tx);
+	o = put(o, " TX ");
+	o = num(o, s_tx);
+	o = put(o, " BAD ");
+	num(o, s_bad);
 	Print(4, b, COLOR_TEXT);
 
 	o = put(b, "IN ");
@@ -1201,10 +1306,12 @@ static void draw(bool full)
 	num(o, s_den);
 	Print(5, b, s_drop || s_den ? COLOR_WARN : COLOR_TEXT);
 
-	o = put(b, "SYNC ");                 /* the chip's modem heard flags / the frames that failed their FCS */
+	o = put(b, "SYNC ");                 /* packets the chip's modem found; the last one: FIFO words read, HDLC flags in them */
 	o = num(o, s_syncs);
-	o = put(o, "  BAD FCS ");
-	num(o, s_bad);
+	o = put(o, " W ");
+	o = num(o, s_wl);
+	o = put(o, " FL ");
+	num(o, s_fl);
 	Print(6, b, COLOR_DIM);
 
 	Print(7, s_heard, COLOR_INFO);
@@ -1243,7 +1350,7 @@ static void enter(void)
 	s_why = W ? 0 : "NO SCRATCH RAM";
 	s_chip = BK4819_ReadRegister(0x00u);
 	s_r73_set = false;
-	s_syncs = 0;
+	s_syncs = s_wl = s_fl = s_rawn = 0;
 	{
 		char *o = put(s_heard, "RF CHIP ");
 		for (int i = 12; i >= 0; i -= 4)
@@ -1255,6 +1362,7 @@ static void enter(void)
 	s_cable_ms = s_bt_ms = gAppsUptimeMs - 1000u;
 	s_dedup_len = 0;
 	s_tuned = s_host = s_list = s_clear = false;
+	s_rawview = 0;
 	s_typed = 0;
 	s_open = W != 0;
 	{
@@ -1310,6 +1418,21 @@ static AppsResult_t key(KEY_Code_t k)
 		list_key(k);
 		return APPS_STAY;
 	}
+	if (s_rawview) {
+		if (k == KEY_UP)
+			s_rawview = (uint8_t)(s_rawview > 1u ? s_rawview - 1u : RAW_PAGES);
+		else if (k == KEY_DOWN)
+			s_rawview = (uint8_t)(s_rawview < RAW_PAGES ? s_rawview + 1u : 1u);
+		else if (k == KEY_EXIT || k == KEY_9)
+			s_rawview = 0;
+		s_clear = true;
+		return APPS_STAY;
+	}
+	if (k == KEY_9 && s_open) {
+		s_rawview = 1;
+		s_clear = true;
+		return APPS_STAY;
+	}
 	if (k == KEY_MENU && s_open) {
 		s_list = true;
 		s_clear = true;
@@ -1343,7 +1466,7 @@ static AppsResult_t key(KEY_Code_t k)
 		break;
 	case KEY_0:
 		s_rx = s_tx = s_in = s_drop = s_bad = s_den = 0;
-		s_syncs = 0;
+		s_syncs = s_wl = s_fl = 0;
 		s_why = 0;
 		break;
 	default:
@@ -1408,4 +1531,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("KISS TNC", enter, key, tick, leave,
-            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n* 1K2 / 1K2 ALT\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* 1K2 / 1K2 ALT\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");

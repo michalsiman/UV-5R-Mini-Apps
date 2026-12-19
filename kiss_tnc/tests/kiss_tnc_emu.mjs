@@ -162,7 +162,7 @@ await until(r, () => hdlcDecode(r.afsk.slice(a0).join('')).length >= 4, 'the win
 got = hdlcDecode(r.afsk.slice(a0).join(''));
 check(got.length === 4 && got.every((f, i) => hex(f) === hex(win[i])), 'four I frames (with escaped C0 and DB) on the air, in order');
 check(r.keyups - k0 === 1, `and in one key-up (${r.keyups - k0})`);
-check(!!(await until(r, () => lastText(r, /^RX 0 {2}TX 6$/), 'the counters')), 'TX 6');
+check(!!(await until(r, () => lastText(r, /^RX 0 TX 6 BAD 0$/), 'the counters')), 'TX 6');
 
 // the biggest AX.25 frame: 8 digipeaters and 256 bytes of information
 a0 = nAfsk();
@@ -266,6 +266,9 @@ d = await hw(0x0D, [], 'GetCurrentRssi');
 check(d[0] === 0x8D && d.length === 2, `GetCurrentRssi: ${(d[1] << 24) >> 24} dBm`);
 d = await hw(0x13, [], 'GetBattery');
 check(d[0] === 0x93 && d.length === 3, `GetBattery: ${d[1] | d[2] << 8} mV`);
+d = await hw(0x40, [], 'GetRawRx');
+check(d[0] === 0xC0 && d[1] > 0 && d.length === 10 + 2 * d[1] && d.slice(2, 10).some(x => x > 0), `GetRawRx: ${d[1]} FIFO words of the last packet, flags per receiver ${d.slice(2, 10).join(' ')}`);
+check(!!lastText(r, /^SYNC \d+ W \d+ FL [1-9]/), `the screen: ${lastText(r, /^SYNC/)}`);
 d = await hw(0x1B, [], 'GetCapabilities');
 check(hex(d) === '9b00000000', `GetCapabilities: ${hex(d)}`);
 // still a modem on the new frequency: it sends and hears
@@ -277,6 +280,18 @@ u0 = r.uart.length;
 r.raw('FSK ' + hex(fifoOf(UA)));
 await until(r, () => unkiss(r.uart.slice(u0)).some(f => f.cmd === 0), 'a frame heard after retuning');
 check(unkiss(r.uart.slice(u0)).some(f => f.cmd === 0 && hex(f.data) === hex(UA)), 'and frames are still heard');
+
+// 9: the raw view of the last packet's FIFO words, for a photo
+{
+  const K9 = 19, t9 = r.texts.length;
+  r.press(K9); await r.idle(75);
+  const v = r.texts.slice(t9);
+  check(v.some(t => /^P1\/5 W \d+ 1K2/.test(t)) && v.some(t => /^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(t)), `9 shows the raw words: ${v.slice(0, 6).join(' | ')}`);
+  r.press(7); await r.idle(75);
+  check(r.texts.slice(t9).some(t => /^P2\/5/.test(t)), 'DOWN: the next page');
+  r.press(8); await r.idle(75);
+  check(!!(await until(r, () => r.texts.slice(t9).some(t => /^MENU FREQ/.test(t)), 'back from the raw view')), 'EXIT: back');
+}
 
 // the frequency list (MENU): a preset, an own frequency typed in, the bandwidth; kept for the next time
 const K = { MENU: 5, UP: 6, DOWN: 7, EXIT: 8, STAR: 12, HASH: 20, 0: 16, 1: 9, 2: 10, 3: 11, 4: 13, 5: 14, 6: 15, 7: 17, 8: 18, 9: 19 };

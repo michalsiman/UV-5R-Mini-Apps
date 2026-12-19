@@ -8,6 +8,7 @@ or between sessions: one program at a time can have a serial port.
   kissradio.py /dev/ttyUSB0 get
   kissradio.py /dev/ttyUSB0 set 144.800 --bw 12.5 --power low
   kissradio.py tcp:localhost:5005 info
+  kissradio.py /dev/ttyUSB0 raw raw.txt        (receive diagnostics: the last packet's FIFO words, as the chip gave them)
 
 Needs pyserial for a serial port (pip install pyserial).
 """
@@ -105,6 +106,8 @@ def main():
     s.add_argument('--bw', type=float, help='kHz: 12.5 narrow, 25 wide')
     s.add_argument('--power', choices=['high', 'low'])
     sub.add_parser('info', help='name, version, counters, battery, RSSI, channel busy')
+    w = sub.add_parser('raw', help="the last packet's raw FIFO words (receive diagnostics), into a file")
+    w.add_argument('file', nargs='?', default='raw.txt')
     a = ap.parse_args()
 
     link = Link(a.port, a.baud)
@@ -117,6 +120,16 @@ def main():
             link.ask(0x09, struct.pack('<II', freq, round(a.bw * 1000) if a.bw else 0), answer=0x8B)
         if a.power:
             link.ask(0x0A, bytes([37 if a.power == 'high' else 30]), answer=0x8C)
+    if a.what == 'raw':
+        d = link.ask(0x40)
+        n, flags, data = d[0], list(d[1:9]), d[9:]
+        words = [data[i] | data[i + 1] << 8 for i in range(0, 2 * n, 2)]
+        text = (f'words {n}\nflags per receiver (NRZI hi-lo-msb, lsb, lo-hi-msb, lsb; direct same) {flags}\n'
+                + '\n'.join(' '.join(f'{x:04x}' for x in words[i:i + 16]) for i in range(0, len(words), 16)) + '\n')
+        open(a.file, 'w').write(text)
+        print(text)
+        print(f'saved to {a.file}')
+        return
     if a.what in ('get', 'set'):
         show_radio(link.ask(0x0B), link.ask(0x0C))
     else:

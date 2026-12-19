@@ -26,10 +26,14 @@ Klávesy: `*` přijímací modem `1K2` (výchozí, Bell 202 1200/2200 Hz) ↔ `1
 
 ## Když příjem nic nedekóduje
 
-Řádek `SYNC … BAD FCS …` ukazuje, kam až příjem dojde:
-* `SYNC` zůstává 0, i když na kanálu jdou packety: modem čipu je jako FSK vůbec nezachytí.
-* `SYNC` roste, ale `RX` ne a roste `BAD FCS`: modem packety slyší, jen je špatně dekóduje.
-* `SYNC` roste, `RX` ani `BAD FCS` ne: bity se nepodaří složit do rámce.
+Řádek `SYNC … W … FL …` ukazuje, kam až příjem dojde:
+* `SYNC`: kolik packetů modem čipu zachytil. Zůstává 0? Modem je jako FSK vůbec nezachytí.
+* `W`: kolik slov (po 2 bajtech) se z posledního packetu přečetlo, nejvýš 125.
+* `FL`: kolik příznaků HDLC (`0x7E`) v nich dekodér našel. 0 znamená, že bity nevypadají jako packet radio.
+* `BAD` na řádku `RX`: rámce, které se našly, ale nesedí jim kontrolní součet.
+
+Klávesa `9` ukáže surová data posledního packetu (šipky stránkují, EXIT zpět). Stačí je vyfotit. Z PC je stáhne
+`python3 tools/kissradio.py /dev/ttyUSB0 raw`.
 
 Dokud se nic nepřijme, je pod tím vidět typ RF čipu (`RF CHIP 4819` nebo `4829`). Na čipu 4829 aplikace sama nastaví
 registr `REG_73 = 0x4682`, bez kterého FSK nefunguje a který systémy starší než 1.0.24 nenastavují. Po EXIT ho vrátí.
