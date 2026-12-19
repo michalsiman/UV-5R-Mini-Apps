@@ -29,6 +29,7 @@ BK4819: AFSK 1200/2200 Hz out (tone generator), FSK modem in, our own HDLC recei
 
 | Key | What it does (kept across power-off) |
 |---|---|
+| `MENU` | frequency list: `RADIO AS SET`, 144.800 APRS EU, 144.390 APRS US, 145.825 ISS, and `OWN1`–`OWN3`. UP/DOWN pick, MENU sets; on an OWN line type six digits (`433625` = 433.625 MHz). `*` bandwidth (radio / 12.5 / 25 kHz), `#` power (radio / HIGH / LOW). The choice is applied each time the app opens; on EXIT the radio is back as it was |
 | `*` | receive modem: `1K2` (default: Bell 202, 1200 bit/s, 1200/2200 Hz, the chip set up as TA1JS's UV-K5 firmware receives APRS) ↔ `1K2 ALT` (1200 bit/s, the chip's 1200/2400 Hz FFSK; try it if `1K2` hears nothing). Both are 1200 baud; transmit is always Bell 202 |
 | `1` | AX.25 check on/off: on (default), frames that are not AX.25 are not sent; off for non-AX.25 KISS users |
 | `3` | Reticulum READY (KISS 0x0F) flow control on/off (default off) |

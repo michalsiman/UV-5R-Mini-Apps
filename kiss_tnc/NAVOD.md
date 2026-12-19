@@ -16,6 +16,11 @@ z FSK FIFO, ACKMODE, CSMA, ladění přes KISS). Největší otevřená otázka 
 4. Připoj PC programovacím kabelem (115200 8N1) nebo přes Bluetooth LE (`tools/ble_serial.py` z repozitáře firmwaru
    udělá TCP port 5005).
 
+**Frekvence přímo v aplikaci:** `MENU` otevře seznam: `RADIO AS SET` (jak je nastavené rádio), 144.800 APRS EU,
+144.390 APRS US, 145.825 ISS a vlastní `OWN1`–`OWN3`. Šipkami vyber, `MENU` potvrdí. Na řádku OWN napiš šest číslic,
+třeba `433625` = 433,625 MHz. V seznamu `*` přepíná šířku pásma (rádio / 12,5 / 25 kHz) a `#` výkon (rádio / HIGH / LOW).
+Volba se pamatuje a použije při každém otevření aplikace. Po EXIT je rádio zpět, jak bylo.
+
 Klávesy: `*` přijímací modem `1K2` (výchozí, Bell 202 1200/2200 Hz) ↔ `1K2 ALT` (1200/2400 Hz), oba 1200 Bd, `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
 `5` párování Bluetooth, `0` nulování čítačů, `EXIT` konec.
 

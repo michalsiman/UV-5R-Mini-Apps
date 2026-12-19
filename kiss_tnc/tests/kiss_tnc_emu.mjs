@@ -277,6 +277,28 @@ r.raw('FSK ' + hex(fifoOf(UA)));
 await until(r, () => unkiss(r.uart.slice(u0)).some(f => f.cmd === 0), 'a frame heard after retuning');
 check(unkiss(r.uart.slice(u0)).some(f => f.cmd === 0 && hex(f.data) === hex(UA)), 'and frames are still heard');
 
+// the frequency list (MENU): a preset, an own frequency typed in, the bandwidth; kept for the next time
+const K = { MENU: 5, UP: 6, DOWN: 7, EXIT: 8, STAR: 12, HASH: 20, 0: 16, 1: 9, 2: 10, 3: 11, 4: 13, 5: 14, 6: 15, 7: 17, 8: 18, 9: 19 };
+async function keys(...ks) { for (const k of ks) { r.press(K[k]); await r.idle(75); } }   // a key is held 60 polls
+await keys('MENU');
+check(!!(await until(r, () => lastText(r, /APRS EU$/), 'the list')), `MENU opens the list: ${r.texts.slice(-10).join(' | ')}`);
+await keys('DOWN', 'MENU');
+d = await hw(0x0B, [], 'GetRadio after the preset');
+check(rd32(d, 1) === 144800000, `the preset 144.800 APRS EU is tuned (${rd32(d, 1)})`);
+check(!!(await until(r, () => lastText(r, /^144\.800 [NW] (HIGH|LOW)$/), 'the preset on the screen')), `the main screen shows it, without HOST: ${lastText(r, /^144\.8/)}`);
+await keys('MENU');
+await keys('DOWN', 'DOWN', 'DOWN', '4', '3', '3', '6', '2', '5');
+d = await hw(0x0B, [], 'GetRadio after OWN1');
+check(rd32(d, 1) === 433625000, `OWN 1 typed as 433625 is tuned: ${rd32(d, 1)}`);
+await keys('MENU', 'STAR');
+d = await hw(0x0B, [], 'GetRadio after * in the list');
+check(rd32(d, 5) === 12500, `* in the list: 12.5 kHz (${rd32(d, 5)})`);
+check(!!lastText(r, /^\*BW:12\.5 #PW:RADIO$/), `the list says so: ${lastText(r, /BW:/)}`);
+await keys('UP', '7', 'EXIT');
+check(!!(await until(r, () => lastText(r, /^MENU FREQ/), 'back from the list')), 'EXIT leaves the list (a preset ignores digits)');
+d = await hw(0x0B, [], 'GetRadio after leaving the list');
+check(rd32(d, 1) === 433625000, 'and the frequency stays');
+
 // EXIT gives the cable back
 r.press(8);
 await r.idle(20);
@@ -286,6 +308,23 @@ check(st.includes('screen MAIN'), 'EXIT leaves, and the monitor answers on the c
 console.log('      state after EXIT: ' + st);
 console.log('      main screen: ' + r.texts.slice(-6).join(' | '));
 { const mhz = (f0 / 1e6).toFixed(3), now = (st.match(/freq (\S+)/) || [])[1]; check(now === mhz, `the VFO is back on ${mhz} MHz after EXIT (${now})`); }
+
+// opened again: the list's choice comes back on its own (on a radio: the emulator's image has no sectors for app data,
+// so its store refuses and this is only shown)
+const t0 = r.texts.length;
+await r.key('EQ');
+r.app = true;
+await until(r, () => r.texts.slice(t0).some(t => /^CABLE OPEN/.test(t)), 'the app opens again');
+await r.idle(20);
+d = await hw(0x0B, [], 'GetRadio after opening again');
+console.log(`INFO  opened again on ${rd32(d, 1)} Hz, ${rd32(d, 5)} Hz wide (433625000 12500 where the store keeps it)`);
+await keys('MENU', 'MENU');
+d = await hw(0x0B, [], 'GetRadio on the saved choice');
+check(rd32(d, 1) === f0 || rd32(d, 1) === 433625000, `MENU MENU: the choice the store has (${rd32(d, 1)})`);
+r.press(8);
+await r.idle(20);
+r.app = false;
+{ const s2 = await r.state(), now = (s2.match(/freq (\S+)/) || [])[1]; check(s2.includes('screen MAIN') && now === (f0 / 1e6).toFixed(3), `EXIT: back on ${now}`); }
 r.end();
 console.log(bad ? `FAIL: ${bad}` : 'kiss_emu: all passed');
 process.exit(bad ? 1 : 0);

@@ -1,5 +1,5 @@
 diff --git a/emu/boot_chain.py b/emu/boot_chain.py
-index 97cad61..475704f 100644
+index 97cad61..d727eb3 100644
 --- a/emu/boot_chain.py
 +++ b/emu/boot_chain.py
 @@ -45,6 +45,7 @@ def main():
@@ -28,7 +28,7 @@ index 97cad61..475704f 100644
                  print('#uart-out ' + data.hex(), flush=True)
              else:
                  sys.stdout.write(data.decode('latin1'))
-@@ -462,6 +465,24 @@ def main():
+@@ -462,6 +465,30 @@ def main():
                      fsk[1] = max(fsk[1], 0)
              ret()
          m.observe[sysm['BK4819_WriteRegister']] = bk_write
@@ -43,6 +43,12 @@ index 97cad61..475704f 100644
 +                tones.append(c.R[0] & 0xFFFF)
 +                ret()
 +            m.observe[sysm['BK4819_TxTonePair']] = tone_pair
++            bk_plain = m.observe[sysm['BK4819_WriteRegister']]
++            def bk_tone(c):                      # an app that sets tone 1 itself (REG_71) while the generator is on
++                if c.R[0] == 0x71 and tones:
++                    tones.append(c.R[1] & 0xFFFF)
++                bk_plain(c)
++            m.observe[sysm['BK4819_WriteRegister']] = bk_tone
 +            def tone_off(c):
 +                if tones:                        # NRZI undone: the same tone again is a 1
 +                    print('#afsk ' + ''.join('1' if t == u else '0' for u, t in zip(tones, tones[1:])), flush=True)

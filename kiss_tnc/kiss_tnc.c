@@ -7,7 +7,7 @@
  *
  *   host --KISS--> parser (per link) --> checks --> TX queue (16 frames, 16 KB scratch RAM)
  *        --> p-persistence CSMA (DCD = RADIO_Carrier) --> RADIO_StartTx --> one key-up, every queued frame
- *            (RADIO_SendAfsk: flags, bit stuffing, NRZI, Bell 202 1200/2200 Hz on the BK4819's tone generator)
+ *            (afsk_send: flags, bit stuffing, NRZI, Bell 202 1200/2200 Hz on the BK4819's tone generator)
  *   air --> BK4819 FSK modem (FSKRX_Start arms it) --> this app reads the FIFO itself --> 4 HDLC receivers
  *        --> FCS check --> KISS --> every link that is up
  *
@@ -29,7 +29,11 @@
  * TNC, so they cannot be used here. What the host tunes lasts while the app is open: the VFO is put back on EXIT
  * and nothing is saved meanwhile (APP_HoldSaves), as the APRS app does.
  *
- * Keys: * RX modem 1K2 (Bell 202 1200/2200, the default) <-> 1K2 ALT (1200/2400), both 1200 bit/s, 1 AX.25 check on/off, 3 READY flow control on/off, 5 Bluetooth pairing,
+ * Frequency list (MENU): the radio as set, a few packet frequencies, and three of the user's own typed on the keypad;
+ * * and # there set bandwidth and power. The choice is kept and applied each time the app opens; on EXIT the side's
+ * VFO comes back as it was, as with the host's tuning.
+ *
+ * Keys: MENU frequency list, * RX modem 1K2 (Bell 202 1200/2200, the default) <-> 1K2 ALT (1200/2400), both 1200 bit/s, 1 AX.25 check on/off, 3 READY flow control on/off, 5 Bluetooth pairing,
  * 0 counters to 0, EXIT back. The three settings are kept (one flash write per key press, never per frame).
  */
 #include <stddef.h>
@@ -44,7 +48,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.3"
+#define APP_VERSION "0.5"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -83,7 +87,9 @@
 #define KISS_ACKMODE 0x0Cu
 #define KISS_READY  0x0Fu
 
-#define CONF_KEY    0x4B544E43u          /* "KTNC" */
+#define CONF_KEY    0x4B544E32u          /* "KTN2": every setting in one record (the store keeps one an app) */
+#define OLD_KEY     0x4B544E43u          /* "KTNC": 0.1-0.3, the modem settings alone */
+#define SAVE_TRY_MS 1000u                /* the store takes one save in 5 s: a change waits, tried again each second */
 
 /* SETHARDWARE sub-commands, MeshCore's numbers; the answer is the command | 0x80 */
 #define HW_SET_RADIO    0x09u            /* freq Hz (4) [, bandwidth Hz (4) [, SF, CR: ignored]] -> Radio */
@@ -108,6 +114,19 @@
 #define DBM_SPLIT       34               /* a request this high or above is HIGH */
 #define BW_NARROW_MAX   18750u           /* Hz: up to here NARROW (12.5 kHz), above WIDE (25 kHz) */
 #define BW_MAX          50000u
+
+/* the frequency list */
+#define NPRE        3u
+#define NOWN        3u
+#define NSEL        (1u + NPRE + NOWN)   /* RADIO, the presets, the user's own */
+#define AS_RADIO    0xFFu
+static const uint32_t PRE_F[NPRE] = { 14480000u, 14439000u, 14582500u };   /* 10 Hz */
+static const char *const PRE_N[NPRE] = { " APRS EU", " APRS US", " ISS" };
+typedef struct {                         /* what is kept */
+	uint8_t  sel, narrow, power;         /* the list's choice; narrow, power: 0/1, or AS_RADIO */
+	uint8_t  rxmode, check, ready, pad[2];
+	uint32_t own[NOWN];                  /* 10 Hz; 0 = empty */
+} Conf_t;
 
 /* ------------------------------------------------------------------ the scratch RAM */
 typedef struct {
@@ -163,8 +182,14 @@ static uint32_t s_rx_t;
 static char     s_heard[22];
 static char     s_pair[22];
 /* the host tuned the radio: the VFO as it was, back on EXIT */
-static bool     s_tuned;
+static bool     s_tuned, s_host;
 static Vfo_t    s_vfo_was;
+static Conf_t   s_fc;
+static bool     s_dirty;                 /* a change not in the store yet */
+static uint32_t s_save_ms;
+static bool     s_list, s_clear;         /* the frequency list is on the screen; draw it all */
+static uint8_t  s_cur, s_typed;          /* the list's cursor; digits typed */
+static uint32_t s_khz;                   /* what was typed, in kHz */
 
 static void rx_arm(void);
 
@@ -189,11 +214,22 @@ static const StorageFeature_t *store(void)
 
 static void conf_save(void)
 {
-	const StorageFeature_t *st = store();
-	uint8_t c[3] = { s_rxmode, s_check, s_ready };
+	s_dirty = true;                      /* tick() writes it once the store takes it */
+	s_save_ms = gAppsUptimeMs - SAVE_TRY_MS;
+}
 
-	if (st)
-		st->save(CONF_KEY, c, sizeof c);
+static void conf_flush(void)
+{
+	const StorageFeature_t *st = store();
+
+	s_save_ms = gAppsUptimeMs;
+	if (!s_dirty)
+		return;
+	s_fc.rxmode = s_rxmode;
+	s_fc.check = s_check;
+	s_fc.ready = s_ready;
+	if (!st || st->save(CONF_KEY, &s_fc, sizeof s_fc) == sizeof s_fc)
+		s_dirty = false;
 }
 
 /* An AX.25 frame as AX.25 says: 2 to 10 addresses (the last with bit 0 set), letters, digits and spaces in the call
@@ -319,6 +355,28 @@ static void radio_take(void)
 	s_tuned = true;
 }
 
+/* the side as the user had it again */
+static void radio_restore(void)
+{
+	if (!s_tuned)
+		return;
+	gVfo = s_vfo_was;
+	RADIO_Apply();
+	APP_HoldSaves(false);
+	s_tuned = false;
+}
+
+static void simplex(uint32_t f10)
+{
+	gVfo.freq = f10;
+	gVfo.tx_freq = 0;                    /* simplex, as packet is */
+	gVfo.rx_only = false;
+	gVfo.rx_tone = gVfo.tx_tone = 0;
+	gVfo.mod = MOD_FM;
+	gVfo.wfm = false;
+	gVfo.ptt_id = 0;
+}
+
 static void radio_apply(void)
 {
 	RADIO_Apply();
@@ -350,13 +408,8 @@ static void hw_cmd(uint8_t link, const uint8_t *f, unsigned n, bool over)
 			return;
 		}
 		radio_take();
-		gVfo.freq = f10;
-		gVfo.tx_freq = 0;                /* simplex, as packet is */
-		gVfo.rx_only = false;
-		gVfo.rx_tone = gVfo.tx_tone = 0;
-		gVfo.mod = MOD_FM;
-		gVfo.wfm = false;
-		gVfo.ptt_id = 0;
+		s_host = true;
+		simplex(f10);
 		if (bw)
 			gVfo.narrow = bw <= BW_NARROW_MAX;
 		radio_apply();
@@ -369,6 +422,7 @@ static void hw_cmd(uint8_t link, const uint8_t *f, unsigned n, bool over)
 			return;
 		}
 		radio_take();
+		s_host = true;
 		gVfo.power = (int8_t)f[1] >= DBM_SPLIT ? POWER_HIGH : POWER_LOW;
 		radio_apply();
 		hw_power(link);
@@ -425,6 +479,133 @@ static void hw_cmd(uint8_t link, const uint8_t *f, unsigned n, bool over)
 	}
 }
 
+/* ------------------------------------------------------------------ the frequency list */
+static uint32_t sel_freq(unsigned i)     /* 0: the radio as set (also an empty own one) */
+{
+	if (i >= 1u && i <= NPRE)
+		return PRE_F[i - 1u];
+	if (i > NPRE && i < NSEL)
+		return s_fc.own[i - 1u - NPRE];
+	return 0;
+}
+
+static void conf_load(void)
+{
+	const StorageFeature_t *st = store();
+
+	if (!st || st->load(CONF_KEY, &s_fc, sizeof s_fc) != sizeof s_fc || s_fc.sel >= NSEL) {
+		uint8_t c[3] = { 0, 1, 0 };
+		for (unsigned i = 0; i < sizeof s_fc; i++)
+			((uint8_t *)&s_fc)[i] = 0;
+		if (st)
+			st->load(OLD_KEY, c, sizeof c);   /* an older version's */
+		s_fc.narrow = s_fc.power = AS_RADIO;
+		s_fc.rxmode = c[0];
+		s_fc.check = c[1];
+		s_fc.ready = c[2];
+	}
+	s_rxmode = s_fc.rxmode & 1u;
+	s_check = s_fc.check ? 1u : 0u;
+	s_ready = s_fc.ready ? 1u : 0u;
+	for (unsigned i = 0; i < NOWN; i++)
+		if (!FREQ_OK(s_fc.own[i]))
+			s_fc.own[i] = 0;
+	if (s_fc.narrow != AS_RADIO)
+		s_fc.narrow &= 1u;
+	if (s_fc.power != AS_RADIO)
+		s_fc.power &= 1u;
+}
+
+/* the list's choice on the radio: from the side as the user had it each time */
+static void freq_apply(void)
+{
+	uint32_t f = sel_freq(s_fc.sel);
+
+	radio_restore();
+	s_host = false;
+	if (f || s_fc.narrow != AS_RADIO || s_fc.power != AS_RADIO) {
+		radio_take();
+		if (f)
+			simplex(f);
+		if (s_fc.narrow != AS_RADIO)
+			gVfo.narrow = s_fc.narrow != 0u;
+		if (s_fc.power != AS_RADIO)
+			gVfo.power = s_fc.power;
+	}
+	radio_apply();
+	s_why = RADIO_TxRefusal();           /* say at once if it may not transmit there (TX LOCK, no calibration ...) */
+}
+
+static void list_key(KEY_Code_t k)
+{
+	bool own = s_cur > NPRE;
+
+	switch (k) {
+	case KEY_UP:
+		s_cur = (uint8_t)((s_cur + NSEL - 1u) % NSEL);
+		s_typed = 0;
+		break;
+	case KEY_DOWN:
+		s_cur = (uint8_t)((s_cur + 1u) % NSEL);
+		s_typed = 0;
+		break;
+	case KEY_MENU:
+		if (own && !s_fc.own[s_cur - 1u - NPRE]) {
+			s_why = "TYPE THE MHZ FIRST";
+			break;
+		}
+		s_fc.sel = s_cur;
+		conf_save();
+		freq_apply();
+		s_list = false;
+		s_clear = true;
+		break;
+	case KEY_STAR:                       /* bandwidth: as the radio, 12.5, 25 kHz */
+		s_fc.narrow = s_fc.narrow == AS_RADIO ? 1u : s_fc.narrow ? 0u : AS_RADIO;
+		conf_save();
+		freq_apply();
+		break;
+	case KEY_HASH:                       /* power: as the radio, HIGH, LOW */
+		s_fc.power = s_fc.power == AS_RADIO ? (uint8_t)POWER_HIGH : s_fc.power == POWER_HIGH ? (uint8_t)POWER_LOW : AS_RADIO;
+		conf_save();
+		freq_apply();
+		break;
+	case KEY_EXIT:
+		if (s_typed)
+			s_typed = 0;
+		else {
+			s_list = false;
+			s_clear = true;
+		}
+		break;
+	default: {
+		static const KEY_Code_t D[10] = { KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9 };
+		unsigned d = 10u;
+		for (unsigned i = 0; i < 10u; i++)
+			if (D[i] == k)
+				d = i;
+		if (d == 10u || !own)
+			break;
+		s_khz = s_typed ? s_khz * 10u + d : d;
+		if (++s_typed < 6u)
+			break;
+		s_typed = 0;                     /* six digits: MHz and kHz, 433625 = 433.625 MHz */
+		if (!FREQ_OK(s_khz * 100u)) {
+			s_why = "NOT A FREQUENCY HERE";
+			break;
+		}
+		s_fc.own[s_cur - 1u - NPRE] = s_khz * 100u;
+		s_fc.sel = s_cur;
+		conf_save();
+		freq_apply();
+		s_list = false;
+		s_clear = true;
+		break;
+	}
+	}
+	s_redraw = true;
+}
+
 /* ------------------------------------------------------------------ from the host */
 static void frame_end(uint8_t link, Kiss_t *k)
 {
@@ -446,7 +627,7 @@ static void frame_end(uint8_t link, Kiss_t *k)
 			case KISS_TXDELAY: s_txdelay = (uint16_t)(v * 10u); break;
 			case KISS_P:       s_persist = v; break;
 			case KISS_SLOT:    s_slot = (uint16_t)(v * 10u); break;
-			case KISS_TXTAIL:  break;    /* the tail is RADIO_SendAfsk's own three flags */
+			case KISS_TXTAIL:  break;    /* the tail is always three flags (afsk_send) */
 			case KISS_FULLDUP: s_fulldup = v != 0u; break;
 			default: break;
 			}
@@ -720,6 +901,74 @@ static void queue_drop_all(void)
 	}
 }
 
+/* Bell 202 AFSK, sent by the app itself. RADIO_SendAfsk (system <= 1.0.22) turns the BK4819's local monitor on for it
+ * (REG_30 = 0, then 0xC3FA, AF on): on these radios that path gave a pop and no tone (issue 96), and a radio keyed up
+ * with no modulation (2026-12-19). RADIO_TxTone(17, false) is the path the roger beep and DTMF were fixed to: the
+ * generator on, mic out, REG_30 = 0xC3FA written straight, no monitor. Its tone 1 word (REG_71) is then changed at each
+ * bit: 1200 Hz mark, 2200 Hz space, NRZI, bit stuffing, 1200 bits a second on the system clock. */
+typedef struct {
+	uint32_t t0, k, tps;
+	uint16_t mark, space;
+	uint8_t  ones;
+	bool     lv;
+} Afsk_t;
+
+static uint16_t tone_word(uint32_t hz)   /* BK4819_ToneWord */
+{
+	return (uint16_t)((hz * 1032444u + 50000u) / 100000u);
+}
+
+static void afsk_bit(Afsk_t *a, unsigned bit)
+{
+	if (!bit)
+		a->lv = !a->lv;                  /* NRZI: a 0 changes the tone */
+	BK4819_WriteRegister(BK4819_REG_71, a->lv ? a->mark : a->space);
+	a->k++;
+	while (SYSTEM_Raw() - a->t0 < a->k * (a->tps / 8u) / 150u)   /* k / 1200 s */
+		;
+	if (!(a->k & 63u))
+		SYSTEM_WatchdogClear();
+}
+
+static void afsk_byte(Afsk_t *a, uint8_t b, bool stuff)
+{
+	for (unsigned i = 0; i < 8u; i++) {
+		unsigned bit = b >> i & 1u;
+		afsk_bit(a, bit);
+		if (!stuff)
+			continue;
+		if (bit && ++a->ones == 5u) {
+			afsk_bit(a, 0);              /* five 1s: a 0 after them */
+			a->ones = 0;
+		} else if (!bit)
+			a->ones = 0;
+	}
+}
+
+/* one frame (with its FCS) while keyed: pre flags, the frame, 3 flags */
+static bool afsk_send(const uint8_t *f, unsigned n, unsigned pre)
+{
+	Afsk_t a;
+
+	if (!RADIO_TxTone(17, false))        /* the tone generator on the air, no local monitor */
+		return false;
+	a.tps = SYSTEM_TicksPerSec();
+	a.mark = tone_word(1200u);
+	a.space = tone_word(2200u);
+	a.k = 0;
+	a.ones = 0;
+	a.lv = true;
+	a.t0 = SYSTEM_Raw();
+	for (unsigned i = 0; i < pre; i++)
+		afsk_byte(&a, 0x7Eu, false);
+	for (unsigned i = 0; i < n; i++)
+		afsk_byte(&a, f[i], true);
+	for (unsigned i = 0; i < 3u; i++)
+		afsk_byte(&a, 0x7Eu, false);
+	RADIO_TxToneOff();
+	return true;
+}
+
 /* every queued frame (up to BURST_MAX / BURST_MS) in one key-up, keyed and unkeyed in this call as the APRS app does */
 static void burst(void)
 {
@@ -735,7 +984,7 @@ static void burst(void)
 		uint32_t t = ((uint32_t)s->len * 10u + pre * 8u + 24u) * 1000u / 1200u;   /* bits with stuffing room */
 		if (sent && ms + t > BURST_MS)
 			break;
-		if (!RADIO_SendAfsk(s->d, s->len, pre)) {
+		if (!afsk_send(s->d, s->len, pre)) {
 			s_why = "SEND FAILED";
 			break;
 		}
@@ -813,19 +1062,85 @@ static void channel_access(void)
 static char *put(char *o, const char *s) { while (*s) *o++ = *s++; *o = 0; return o; }
 static char *num(char *o, uint32_t v) { return PutInt(o, (int)v); }
 
+static char *freq_line(char *o, const Vfo_t *v)
+{
+	o = v ? APPS_FormatMhz(o, v->freq) : put(o, "?");
+	if (v) {
+		o = put(o, v->narrow ? " N" : " W");
+		o = put(o, v->power == POWER_LOW ? " LOW" : " HIGH");
+	}
+	return o;
+}
+
+static void draw_list(bool full)
+{
+	char b[32], *o;
+
+	if (full)
+		Clear("FREQUENCY", "");
+	o = freq_line(b, APP_Vfo());
+	put(o, s_host ? " HOST" : "");
+	Print(0, b, COLOR_ACCENT);
+	for (unsigned i = 0; i < NSEL; i++) {
+		uint32_t f = sel_freq(i);
+		o = b;
+		*o++ = i == s_cur ? '>' : ' ';
+		*o++ = i == s_fc.sel ? '*' : ' ';
+		if (i > NPRE) {
+			o = put(o, "OWN");
+			*o++ = (char)('0' + i - NPRE);
+			*o++ = ' ';
+			*o = 0;
+		}
+		if (!i)
+			o = put(o, "RADIO AS SET");
+		else if (!f)
+			o = put(o, "---.---");
+		else
+			o = APPS_FormatMhz(o, f);
+		if (i >= 1u && i <= NPRE)
+			o = put(o, PRE_N[i - 1u]);
+		Print(1u + i, b, i == s_cur ? COLOR_TEXT : COLOR_DIM);
+	}
+	o = put(b, "*BW:");
+	o = put(o, s_fc.narrow == AS_RADIO ? "RADIO" : s_fc.narrow ? "12.5" : "25");
+	o = put(o, " #PW:");
+	put(o, s_fc.power == AS_RADIO ? "RADIO" : s_fc.power == POWER_LOW ? "LOW" : "HIGH");
+	Print(8, b, COLOR_DIM);
+	if (s_typed) {
+		uint32_t v = s_khz;
+		char d[6];
+		for (unsigned i = 0; i < 6u; i++)
+			d[i] = '_';
+		for (unsigned i = s_typed; i-- > 0;) {
+			d[i] = (char)('0' + v % 10u);
+			v /= 10u;
+		}
+		o = put(b, "MHZ ");
+		for (unsigned i = 0; i < 6u; i++) {
+			if (i == 3u)
+				*o++ = '.';
+			*o++ = d[i];
+		}
+		*o = 0;
+		Print(9, b, COLOR_INFO);
+	} else
+		Print(9, s_why ? s_why : s_cur > NPRE ? "0-9 TYPE  MENU SET" : "MENU SET  EXIT BACK", s_why ? COLOR_WARN : COLOR_DIM);
+}
+
 static void draw(bool full)
 {
 	char b[32], *o;
 	const Vfo_t *v = APP_Vfo();
 
+	if (s_list) {
+		draw_list(full);
+		return;
+	}
 	if (full)
 		Clear("KISS TNC", "");
-	o = v ? APPS_FormatMhz(b, v->freq) : put(b, "?");
-	if (v) {
-		o = put(o, v->narrow ? " N" : " W");
-		o = put(o, v->power == POWER_LOW ? " LOW" : " HIGH");
-	}
-	put(o, s_tuned ? " HOST" : "");
+	o = freq_line(b, v);
+	put(o, s_host ? " HOST" : "");
 	Print(0, b, COLOR_ACCENT);
 
 	o = put(b, "CABLE ");
@@ -875,16 +1190,13 @@ static void draw(bool full)
 		put(o, s_ready ? " READY" : "");
 		Print(8, b, COLOR_DIM);
 	}
-	Print(9, s_pair[0] && s_pair[0] != '5' ? s_pair : "* MODEM 1 CHK 5 PAIR", COLOR_DIM);
+	Print(9, s_pair[0] && s_pair[0] != '5' ? s_pair : "MENU FREQ * MODEM", COLOR_DIM);
 }
 
 /* ------------------------------------------------------------------ the app */
 static void enter(void)
 {
 	uint32_t len = 0;
-	uint8_t c[3] = { 0, 1, 0 };
-	const StorageFeature_t *st = store();
-
 	W = (Work_t *)(void *)SCRATCH_Get(&len);
 	if (len < sizeof(Work_t))
 		W = 0;
@@ -893,11 +1205,8 @@ static void enter(void)
 		for (uint32_t i = 0; i < sizeof(Work_t); i++)
 			p[i] = 0;
 	}
-	if (st)
-		st->load(CONF_KEY, c, sizeof c);
-	s_rxmode = c[0] & 1u;
-	s_check = c[1] ? 1u : 0u;
-	s_ready = c[2] ? 1u : 0u;
+	conf_load();
+	s_dirty = false;
 	s_txdelay = 300u;                    /* until the host says (KISS TXDELAY 30) */
 	s_persist = 63u;
 	s_slot = 100u;
@@ -911,7 +1220,8 @@ static void enter(void)
 	s_pair[1] = 0;
 	s_cable_ms = s_bt_ms = gAppsUptimeMs - 1000u;
 	s_dedup_len = 0;
-	s_tuned = false;
+	s_tuned = s_host = s_list = s_clear = false;
+	s_typed = 0;
 	s_open = W != 0;
 	{
 		const SerialFeature_t *f = (const SerialFeature_t *)SYS_Feature(SYS_FEATURE_SERIAL, SERIAL_FEATURE_REV);
@@ -924,8 +1234,12 @@ static void enter(void)
 	if (s_bt)
 		BT_Init(bt_receive);
 	s_inv = false;
-	if (s_open)
+	if (s_open) {
+		freq_apply();                    /* the list's choice (RADIO AS SET: nothing changes) */
+		if (!sel_freq(s_fc.sel) && s_why && s_fc.narrow == AS_RADIO && s_fc.power == AS_RADIO)
+			s_why = 0;                   /* as the radio is: TX refusals show when it is tried */
 		rx_arm();
+	}
 	s_redraw = true;
 	s_draw_ms = 0;
 }
@@ -937,12 +1251,8 @@ static void leave(void)
 	s_keyed = false;
 	rx_stop();
 	FSKRX_SetSync(0, 0);
-	if (s_tuned) {
-		gVfo = s_vfo_was;                /* the host's frequency, bandwidth and power were for this app only */
-		RADIO_Apply();
-		APP_HoldSaves(false);
-		s_tuned = false;
-	}
+	radio_restore();                     /* the list's and the host's tuning were for this app only */
+	conf_flush();                        /* a change of the last 5 s, if the store takes it now */
 	BTPAIR_Leave();
 	if (s_bt) {
 #if MON_ENABLE
@@ -960,6 +1270,19 @@ static void leave(void)
 
 static AppsResult_t key(KEY_Code_t k)
 {
+	if (s_list) {
+		list_key(k);
+		return APPS_STAY;
+	}
+	if (k == KEY_MENU && s_open) {
+		s_list = true;
+		s_clear = true;
+		s_cur = s_fc.sel;
+		s_typed = 0;
+		s_why = 0;
+		s_redraw = true;
+		return APPS_STAY;
+	}
 	if (BTPAIR_Key(k)) {
 		s_redraw = true;
 		return APPS_STAY;
@@ -1037,13 +1360,15 @@ static AppsResult_t tick(bool full)
 		rx_poll();
 	}
 	channel_access();
-	if (full || (s_redraw && gAppsUptimeMs - s_draw_ms >= 200u)) {
-		draw(full);
-		s_redraw = false;
+	if (s_dirty && !s_keyed && gAppsUptimeMs - s_save_ms >= SAVE_TRY_MS)
+		conf_flush();
+	if (full || s_clear || (s_redraw && gAppsUptimeMs - s_draw_ms >= 200u)) {
+		draw(full || s_clear);
+		s_redraw = s_clear = false;
 		s_draw_ms = gAppsUptimeMs;
 	}
 	return APPS_STAY;
 }
 
 USER_APP_RX("KISS TNC", enter, key, tick, leave,
-            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\n* 1K2 / 1K2 ALT\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n* 1K2 / 1K2 ALT\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
