@@ -48,7 +48,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.5"
+#define APP_VERSION "0.6"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -177,6 +177,9 @@ static uint16_t s_dedup_crc, s_dedup_len;
 static uint32_t s_dedup_ms;
 /* receive state */
 static bool     s_rx_on, s_inv, s_in_packet;
+static uint16_t s_syncs;                 /* sync words the chip's modem found: how far receive gets */
+static uint16_t s_chip, s_r73_was;       /* REG_00: 0x4819 or 0x4829; REG_73 before this app set it */
+static bool     s_r73_set;
 static uint16_t s_words;
 static uint32_t s_rx_t;
 static char     s_heard[22];
@@ -727,8 +730,27 @@ static void bt_receive(const uint8_t *d, uint16_t n)
 }
 
 /* ------------------------------------------------------------------ receive: the BK4819's FSK FIFO, our own HDLC */
+/* The 0x4829 chip version (FD6818B) syncs FSK only with REG_73 = 0x4682 (system 1.0.24, f9b8e79: "FSK from the other
+ * version never synced with REG_73 at 0x6681"). Systems before 1.0.24 leave it at the init value: set here for this app,
+ * put back on EXIT. Nothing changes on the 0x4819, or where the system already has it. */
+#define CHIP_4829   0x4829u
+#define REG73_4829  0x4682u
+static void chip_fix(void)
+{
+	uint16_t v;
+
+	if (s_chip != CHIP_4829 || (v = BK4819_ReadRegister(0x73u)) == REG73_4829)
+		return;
+	if (!s_r73_set) {
+		s_r73_was = v;
+		s_r73_set = true;
+	}
+	BK4819_WriteRegister(0x73u, REG73_4829);
+}
+
 static void rx_arm(void)
 {
+	chip_fix();                          /* RADIO_Apply may have written the init value back */
 	if (s_rxmode)
 		FSKRX_SetSync(s_inv ? 0x0101u : 0xFEFEu, s_inv ? 0x0101u : 0xFEFEu);
 	else
@@ -863,6 +885,8 @@ static void rx_poll(void)
 	}
 	f = BK4819_TakeFlags(BK4819_INT_FSK_RX);
 	if (f & BK4819_INT_FSK_SYNC) {
+		s_syncs++;
+		s_redraw = true;
 		s_in_packet = true;
 		s_words = 0;
 		s_rx_t = gAppsUptimeMs;
@@ -1171,15 +1195,17 @@ static void draw(bool full)
 
 	o = put(b, "IN ");
 	o = num(o, s_in);
-	o = put(o, "  DROP ");
-	num(o, s_drop);
-	Print(5, b, s_drop ? COLOR_WARN : COLOR_TEXT);
-
-	o = put(b, "BAD FCS ");
-	o = num(o, s_bad);
-	o = put(o, "  DENY ");
+	o = put(o, " DROP ");
+	o = num(o, s_drop);
+	o = put(o, " DENY ");
 	num(o, s_den);
-	Print(6, b, s_den ? COLOR_WARN : COLOR_DIM);
+	Print(5, b, s_drop || s_den ? COLOR_WARN : COLOR_TEXT);
+
+	o = put(b, "SYNC ");                 /* the chip's modem heard flags / the frames that failed their FCS */
+	o = num(o, s_syncs);
+	o = put(o, "  BAD FCS ");
+	num(o, s_bad);
+	Print(6, b, COLOR_DIM);
 
 	Print(7, s_heard, COLOR_INFO);
 	if (s_why)
@@ -1215,7 +1241,15 @@ static void enter(void)
 	s_keyed = false;
 	s_rx = s_tx = s_in = s_drop = s_bad = s_den = 0;
 	s_why = W ? 0 : "NO SCRATCH RAM";
-	s_heard[0] = 0;
+	s_chip = BK4819_ReadRegister(0x00u);
+	s_r73_set = false;
+	s_syncs = 0;
+	{
+		char *o = put(s_heard, "RF CHIP ");
+		for (int i = 12; i >= 0; i -= 4)
+			*o++ = "0123456789ABCDEF"[s_chip >> i & 15u];
+		*o = 0;
+	}
 	s_pair[0] = '5';
 	s_pair[1] = 0;
 	s_cable_ms = s_bt_ms = gAppsUptimeMs - 1000u;
@@ -1252,6 +1286,8 @@ static void leave(void)
 	rx_stop();
 	FSKRX_SetSync(0, 0);
 	radio_restore();                     /* the list's and the host's tuning were for this app only */
+	if (s_r73_set)
+		BK4819_WriteRegister(0x73u, s_r73_was);
 	conf_flush();                        /* a change of the last 5 s, if the store takes it now */
 	BTPAIR_Leave();
 	if (s_bt) {
@@ -1307,6 +1343,7 @@ static AppsResult_t key(KEY_Code_t k)
 		break;
 	case KEY_0:
 		s_rx = s_tx = s_in = s_drop = s_bad = s_den = 0;
+		s_syncs = 0;
 		s_why = 0;
 		break;
 	default:

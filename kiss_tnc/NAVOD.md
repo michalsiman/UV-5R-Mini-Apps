@@ -24,6 +24,16 @@ Volba se pamatuje a použije při každém otevření aplikace. Po EXIT je rádi
 Klávesy: `*` přijímací modem `1K2` (výchozí, Bell 202 1200/2200 Hz) ↔ `1K2 ALT` (1200/2400 Hz), oba 1200 Bd, `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
 `5` párování Bluetooth, `0` nulování čítačů, `EXIT` konec.
 
+## Když příjem nic nedekóduje
+
+Řádek `SYNC … BAD FCS …` ukazuje, kam až příjem dojde:
+* `SYNC` zůstává 0, i když na kanálu jdou packety: modem čipu je jako FSK vůbec nezachytí.
+* `SYNC` roste, ale `RX` ne a roste `BAD FCS`: modem packety slyší, jen je špatně dekóduje.
+* `SYNC` roste, `RX` ani `BAD FCS` ne: bity se nepodaří složit do rámce.
+
+Dokud se nic nepřijme, je pod tím vidět typ RF čipu (`RF CHIP 4819` nebo `4829`). Na čipu 4829 aplikace sama nastaví
+registr `REG_73 = 0x4682`, bez kterého FSK nefunguje a který systémy starší než 1.0.24 nenastavují. Po EXIT ho vrátí.
+
 ## Doporučené nastavení hostitele
 
 **PACLEN 128, MAXFRAME (okno) 2, TXDELAY 300 ms, SLOTTIME 100 ms, PERSIST 63.**

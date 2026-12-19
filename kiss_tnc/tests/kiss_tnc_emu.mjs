@@ -186,7 +186,7 @@ check(hdlcDecode(r.afsk.slice(a0).join('')).length === 1, 'and goes once the cha
 // broken frames are not sent: bad address bytes, too short; another port is not ours
 a0 = nAfsk();
 r.bytes([...kiss(0x00, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]), ...kiss(0x00, [0x9E, 0x96]), ...kiss(0x10, SABM)]);
-check(!!(await until(r, () => lastText(r, /^IN \d+ {2}DROP 2$/), 'the drops')), 'a frame with bad addresses and a short one: DROP 2');
+check(!!(await until(r, () => lastText(r, /^IN \d+ DROP 2 /), 'the drops')), 'a frame with bad addresses and a short one: DROP 2');
 await r.idle(30);
 check(nAfsk() === a0, 'and nothing of them, nor of port 1, went on the air');
 
@@ -205,6 +205,7 @@ await until(r, () => unkiss(r.uart.slice(u0)).length >= 1, 'the I frame from the
 fr = unkiss(r.uart.slice(u0));
 check(fr.length === 1 && hex(fr[0].data) === hex(I2), 'the I frame heard whole, its 0xC0 escaped for the host');
 check(!!(await until(r, () => lastText(r, /^RX 2 /), 'RX count')), 'RX 2');
+check(!!(await until(r, () => lastText(r, /^SYNC 2 /), 'SYNC count')), `the chip's sync words are counted: ${lastText(r, /^SYNC/)}`);
 console.log('      heard line: ' + lastText(r, /^OK0BBS>/));
 
 // known system issue: the debug monitor reads every cable byte too, so a text line "!cmd" inside a frame's data runs

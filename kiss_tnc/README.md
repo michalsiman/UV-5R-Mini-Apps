@@ -37,6 +37,8 @@ BK4819: AFSK 1200/2200 Hz out (tone generator), FSK modem in, our own HDLC recei
 | `0` | counters to 0 |
 | `EXIT` | back; the cable and Bluetooth go back to the system |
 
+Receive diagnostics: `SYNC` counts the flags the chip's modem found (0 while packets are on the channel: the chip does not hear them as FSK), `BAD FCS` frames that were found but broken, `RX` good frames. Until something is heard the line under them shows the RF chip (`RF CHIP 4819` or `4829`); on the 0x4829 the app sets `REG_73 = 0x4682`, which FSK needs and which systems before 1.0.24 don't set, and puts it back on EXIT.
+
 The screen shows the frequency, bandwidth (`N`/`W`), power (`HIGH`/`LOW`) and `HOST` once the host has retuned, the links (`CABLE OPEN`, `BT LINK`), the KISS parameters the host sent,
 the state (`IDLE`, `WAITING` for the channel, `SENDING`, `HEARING`), the queue, counters (`RX`, `TX`, `IN` from the
 host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX modem (`1K2`/`1K2 ALT`), and why a transmission was refused (`NO TX PATH HERE`, the TX
