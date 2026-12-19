@@ -16,7 +16,7 @@
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 
@@ -119,20 +119,20 @@ static const Ent_t RPT70[] = {
 };
 
 static const Ent_t SHARED[] = {
-	{ 17265000u, 0, 0, F_NARROW | F_5W, "172.650 MHZ  5 W" },
-	{ 17272500u, 0, 0, F_NARROW | F_1W, "172.725 MHZ  1 W" },
-	{ 17295000u, 0, 0, F_NARROW | F_5W, "172.950 MHZ  5 W" },
-	{ 17297500u, 0, 0, F_NARROW | F_5W, "172.975 MHZ  5 W" },
-	{ 17305000u, 0, 0, F_NARROW | F_1W, "173.050 MHZ  1 W" },
-	{ 44220000u, 0, 0, F_NARROW | F_5W, "442.200 MHZ  5 W" },
-	{ 44222500u, 0, 0, F_NARROW | F_5W, "442.225 MHZ  5 W" },
-	{ 44225000u, 0, 0, F_NARROW | F_5W, "442.250 MHZ  5 W" },
-	{ 44227500u, 0, 0, F_NARROW | F_5W, "442.275 MHZ  5 W" },
-	{ 44849000u, 0, 0, F_NARROW | F_5W, "448.490 MHZ  5 W" },
-	{ 44857000u, 0, 0, F_NARROW | F_5W, "448.570 MHZ  5 W" },
-	{ 44861000u, 0, 0, F_NARROW | F_5W, "448.610 MHZ  5 W" },
-	{ 44977000u, 0, 0, F_NARROW | F_1W, "449.770 MHZ  1 W" },
-	{ 44981000u, 0, 0, F_NARROW | F_1W, "449.810 MHZ  1 W" },
+	{ 17265000u, 0, 0, F_NARROW | F_5W, "VHF1 172.650  5 W" },
+	{ 17272500u, 0, 0, F_NARROW | F_1W, "VHF2 172.725  1 W" },
+	{ 17295000u, 0, 0, F_NARROW | F_5W, "VHF3 172.950  5 W" },
+	{ 17297500u, 0, 0, F_NARROW | F_5W, "VHF4 172.975  5 W" },
+	{ 17305000u, 0, 0, F_NARROW | F_1W, "VHF5 173.050  1 W" },
+	{ 44220000u, 0, 0, F_NARROW | F_5W, "UHF1 442.200  5 W" },
+	{ 44222500u, 0, 0, F_NARROW | F_5W, "UHF2 442.225  5 W" },
+	{ 44225000u, 0, 0, F_NARROW | F_5W, "UHF3 442.250  5 W" },
+	{ 44227500u, 0, 0, F_NARROW | F_5W, "UHF4 442.275  5 W" },
+	{ 44849000u, 0, 0, F_NARROW | F_5W, "UHF5 448.490  5 W" },
+	{ 44857000u, 0, 0, F_NARROW | F_5W, "UHF6 448.570  5 W" },
+	{ 44861000u, 0, 0, F_NARROW | F_5W, "UHF7 448.610  5 W" },
+	{ 44977000u, 0, 0, F_NARROW | F_1W, "UHF8 449.770  1 W" },
+	{ 44981000u, 0, 0, F_NARROW | F_1W, "UHF9 449.810  1 W" },
 };
 
 static const Ent_t AIR[] = {
