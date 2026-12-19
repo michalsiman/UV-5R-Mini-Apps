@@ -205,7 +205,7 @@ await until(r, () => unkiss(r.uart.slice(u0)).length >= 1, 'the I frame from the
 fr = unkiss(r.uart.slice(u0));
 check(fr.length === 1 && hex(fr[0].data) === hex(I2), 'the I frame heard whole, its 0xC0 escaped for the host');
 check(!!(await until(r, () => lastText(r, /^RX 2 /), 'RX count')), 'RX 2');
-check(!!(await until(r, () => lastText(r, /^SYNC 2 /), 'SYNC count')), `the chip's sync words are counted: ${lastText(r, /^SYNC/)}`);
+check(!!(await until(r, () => lastText(r, /^SYNC 2\//), 'SYNC count')), `the chip's sync words are counted: ${lastText(r, /^SYNC/)}`);
 console.log('      heard line: ' + lastText(r, /^OK0BBS>/));
 
 // known system issue: the debug monitor reads every cable byte too, so a text line "!cmd" inside a frame's data runs
@@ -268,7 +268,7 @@ d = await hw(0x13, [], 'GetBattery');
 check(d[0] === 0x93 && d.length === 3, `GetBattery: ${d[1] | d[2] << 8} mV`);
 d = await hw(0x40, [], 'GetRawRx');
 check(d[0] === 0xC0 && d[1] > 0 && d.length === 10 + 2 * d[1] && d.slice(2, 10).some(x => x > 0), `GetRawRx: ${d[1]} FIFO words of the last packet, flags per receiver ${d.slice(2, 10).join(' ')}`);
-check(!!lastText(r, /^SYNC \d+ W \d+ FL [1-9]/), `the screen: ${lastText(r, /^SYNC/)}`);
+check(!!lastText(r, /^SYNC \d+\/\d+ W \d+ FL [1-9]/), `the screen: ${lastText(r, /^SYNC/)}`);
 d = await hw(0x1B, [], 'GetCapabilities');
 check(hex(d) === '9b00000000', `GetCapabilities: ${hex(d)}`);
 // still a modem on the new frequency: it sends and hears
@@ -286,15 +286,28 @@ check(unkiss(r.uart.slice(u0)).some(f => f.cmd === 0 && hex(f.data) === hex(UA))
   const K9 = 19, t9 = r.texts.length;
   r.press(K9); await r.idle(75);
   const v = r.texts.slice(t9);
-  check(v.some(t => /^P1\/5 W \d+ 1K2/.test(t)) && v.some(t => /^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(t)), `9 shows the raw words: ${v.slice(0, 6).join(' | ')}`);
+  check(v.some(t => /^P1\/5 W \d+ 1K2 A G3/.test(t)) && v.some(t => /^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(t)), `9 shows the raw words: ${v.slice(0, 6).join(' | ')}`);
   r.press(7); await r.idle(75);
   check(r.texts.slice(t9).some(t => /^P2\/5/.test(t)), 'DOWN: the next page');
   r.press(8); await r.idle(75);
   check(!!(await until(r, () => r.texts.slice(t9).some(t => /^MENU FREQ/.test(t)), 'back from the raw view')), 'EXIT: back');
 }
 
+// * cycles the receive profile (A, B, ALT), 2 the FSK RX gain (0-3); back to A G3 after
+{
+  const t = r.texts.length, pr = async k => { r.press(k); await r.idle(75); };
+  await pr(12);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 B G3 /.test(x)), 'profile B')), '* : 1K2 B');
+  await pr(10);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 B G0 /.test(x)), 'gain 0')), '2 : gain 0');
+  await pr(12);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 ALT G0 /.test(x)), 'ALT')), '* : 1K2 ALT');
+  await pr(12); await pr(10); await pr(10); await pr(10);
+  check(!!(await until(r, () => lastText(r, /^1K2 /)?.startsWith('1K2 A G3 '), 'back to A G3')), `and back: ${lastText(r, /^1K2 /)}`);
+}
+
 // the frequency list (MENU): a preset, an own frequency typed in, the bandwidth; kept for the next time
-const K = { MENU: 5, UP: 6, DOWN: 7, EXIT: 8, STAR: 12, HASH: 20, 0: 16, 1: 9, 2: 10, 3: 11, 4: 13, 5: 14, 6: 15, 7: 17, 8: 18, 9: 19 };
+const K = { MENU: 5, UP: 6, DOWN: 7, EXIT: 8, STAR: 12, HASH: 20, EQ: 0, 0: 16, 1: 9, 2: 10, 3: 11, 4: 13, 5: 14, 6: 15, 7: 17, 8: 18, 9: 19 };
 async function keys(...ks) { for (const k of ks) { r.press(K[k]); await r.idle(75); } }   // a key is held 60 polls
 await keys('MENU');
 check(!!(await until(r, () => lastText(r, /APRS EU$/), 'the list')), `MENU opens the list: ${r.texts.slice(-10).join(' | ')}`);
@@ -309,7 +322,11 @@ check(rd32(d, 1) === 433625000, `OWN 1 typed as 433625 is tuned: ${rd32(d, 1)}`)
 await keys('MENU', 'STAR');
 d = await hw(0x0B, [], 'GetRadio after * in the list');
 check(rd32(d, 5) === 12500, `* in the list: 12.5 kHz (${rd32(d, 5)})`);
-check(!!lastText(r, /^\*BW:12\.5 #PW:RADIO$/), `the list says so: ${lastText(r, /BW:/)}`);
+check(!!lastText(r, /^\*BW:12\.5 =PW:RADIO$/), `the list says so: ${lastText(r, /BW:/)}`);
+await keys('EQ');
+check(!!(await until(r, () => /=PW:HIGH$/.test(lastText(r, /BW:/) || ''), '= power')), `= in the list: power ${lastText(r, /BW:/)}`);
+await keys('EQ', 'EQ');
+check(!!(await until(r, () => /=PW:RADIO$/.test(lastText(r, /BW:/) || ''), '= power back')), 'and back to RADIO');
 await keys('UP', '7', 'EXIT');
 check(!!(await until(r, () => lastText(r, /^MENU FREQ/), 'back from the list')), 'EXIT leaves the list (a preset ignores digits)');
 d = await hw(0x0B, [], 'GetRadio after leaving the list');

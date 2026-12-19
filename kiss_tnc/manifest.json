@@ -1,12 +1,11 @@
 {
   "name": "KISS TNC",
   "title": "KISS TNC",
-  "version": "0.7",
-  "author": "@michalsiman",
+  "version": "0.8",
   "category": "Digital",
   "description": "A general packet radio TNC: 1200 bit/s AFSK AX.25 for any KISS host (Linux AX.25, LinBPQ, Pat, BBS terminals, APRS clients), over the programming cable or Bluetooth LE. Connected mode, file transfer, ACKMODE, and frequency, bandwidth and power set by the host (KISS SETHARDWARE, MeshCore's sub-commands).",
   "source": "kiss_tnc.c",
   "system": "1.0.22",
-  "news": "Receive diagnostics: W and FL on the screen, key 9 shows the last packet's raw FIFO words, SETHARDWARE 0x40 dumps them; 8 decoders (also for bits the chip already NRZI-decoded). Receive diagnostics: SYNC counter and the RF chip on the screen; on the 0x4829 chip REG_73 = 0x4682 for FSK (systems before 1.0.24). Frequency list on MENU (presets and three own frequencies, kept). AFSK sent through the fixed tone path (no local monitor): 0.4 and older keyed up without modulation. Settings in one store record.",
+  "news": "Receive profiles on * (A: 1200/1800 demodulator as TA1JS, B: 1200/2400 demodulator with the same framing, ALT) and the FSK RX gain on 2; SYNC shows how many syncs came with a carrier. In the frequency list power is now on = (# is the system's F key and never reached the app). Receive diagnostics: W and FL on the screen, key 9 shows the last packet's raw FIFO words, SETHARDWARE 0x40 dumps them; 8 decoders (also for bits the chip already NRZI-decoded). Receive diagnostics: SYNC counter and the RF chip on the screen; on the 0x4829 chip REG_73 = 0x4682 for FSK (systems before 1.0.24). Frequency list on MENU (presets and three own frequencies, kept). AFSK sent through the fixed tone path (no local monitor): 0.4 and older keyed up without modulation. Settings in one store record.",
   "warning": "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 }

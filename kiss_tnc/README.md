@@ -29,19 +29,20 @@ BK4819: AFSK 1200/2200 Hz out (tone generator), FSK modem in, our own HDLC recei
 
 | Key | What it does (kept across power-off) |
 |---|---|
-| `MENU` | frequency list: `RADIO AS SET`, 144.800 APRS EU, 144.390 APRS US, 145.825 ISS, and `OWN1`–`OWN3`. UP/DOWN pick, MENU sets; on an OWN line type six digits (`433625` = 433.625 MHz). `*` bandwidth (radio / 12.5 / 25 kHz), `#` power (radio / HIGH / LOW). The choice is applied each time the app opens; on EXIT the radio is back as it was |
-| `*` | receive modem: `1K2` (default: Bell 202, 1200 bit/s, 1200/2200 Hz, the chip set up as TA1JS's UV-K5 firmware receives APRS) ↔ `1K2 ALT` (1200 bit/s, the chip's 1200/2400 Hz FFSK; try it if `1K2` hears nothing). Both are 1200 baud; transmit is always Bell 202 |
+| `MENU` | frequency list: `RADIO AS SET`, 144.800 APRS EU, 144.390 APRS US, 145.825 ISS, and `OWN1`–`OWN3`. UP/DOWN pick, MENU sets; on an OWN line type six digits (`433625` = 433.625 MHz). `*` bandwidth (radio / 12.5 / 25 kHz), `=` power (radio / HIGH / LOW; `#` is the system's F key, F ▲ also works). The choice is applied each time the app opens; on EXIT the radio is back as it was |
+| `*` | receive profile: `1K2 A` (default: the chip's FFSK 1200/1800 demodulator set up as TA1JS's UV-K5 firmware receives APRS), `1K2 B` (the 1200/2400 demodulator with the same framing), `1K2 ALT` (1200/2400 with a 32-bit sync). Bell 202's 2200 Hz is between the chip's tones; transmit is always Bell 202 |
+| `2` | FSK RX gain `G0`–`G3` (REG_58 bits 9-8, default 3) |
 | `1` | AX.25 check on/off: on (default), frames that are not AX.25 are not sent; off for non-AX.25 KISS users |
 | `3` | Reticulum READY (KISS 0x0F) flow control on/off (default off) |
 | `5` | Bluetooth pairing mode |
 | `0` | counters to 0 |
 | `EXIT` | back; the cable and Bluetooth go back to the system |
 
-Receive diagnostics: `SYNC` counts the packets the chip's modem synced on (0 while packets are on the channel: the chip does not hear them as FSK); `W` the FIFO words read of the last one (125 at most); `FL` the most HDLC flags one of the 8 decoders found in them (NRZI line levels or bits as they are, x byte and bit orders); `BAD` frames found with a bad FCS; `RX` good frames. Key `9` shows the last packet's raw FIFO words (UP/DOWN pages), and SETHARDWARE `0x40` (`kissradio.py PORT raw`) gives them to a PC. Until something is heard the line under them shows the RF chip (`RF CHIP 4819` or `4829`); on the 0x4829 the app sets `REG_73 = 0x4682`, which FSK needs and which systems before 1.0.24 don't set, and puts it back on EXIT.
+Receive diagnostics: `SYNC n/c` counts the packets the chip's modem synced on, `c` of them with a carrier (a sync without one is noise); `W` the FIFO words read of the last one (125 at most); `FL` the most HDLC flags one of the 8 decoders found in them (NRZI line levels or bits as they are, x byte and bit orders; about 8 in 125 words is chance, a real packet's preamble gives tens); `BAD` frames found with a bad FCS; `RX` good frames. Key `9` shows the last packet's raw FIFO words (UP/DOWN pages), and SETHARDWARE `0x40` (`kissradio.py PORT raw`) gives them to a PC. Until something is heard the line under them shows the RF chip (`RF CHIP 4819` or `4829`); on the 0x4829 the app sets `REG_73 = 0x4682`, which FSK needs and which systems before 1.0.24 don't set, and puts it back on EXIT.
 
 The screen shows the frequency, bandwidth (`N`/`W`), power (`HIGH`/`LOW`) and `HOST` once the host has retuned, the links (`CABLE OPEN`, `BT LINK`), the KISS parameters the host sent,
 the state (`IDLE`, `WAITING` for the channel, `SENDING`, `HEARING`), the queue, counters (`RX`, `TX`, `IN` from the
-host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX modem (`1K2`/`1K2 ALT`), and why a transmission was refused (`NO TX PATH HERE`, the TX
+host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX profile and gain (`1K2 A G3`), and why a transmission was refused (`NO TX PATH HERE`, the TX
 lock, …).
 
 ### KISS

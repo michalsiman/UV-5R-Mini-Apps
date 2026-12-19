@@ -48,7 +48,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.7"
+#define APP_VERSION "0.8"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -173,6 +173,9 @@ static const SerialFeature_t *s_ser;
 static bool     s_open, s_claimed, s_bt, s_redraw, s_keyed;
 static uint8_t  s_head, s_count;         /* the queue: oldest slot, how many */
 static uint8_t  s_rxmode, s_check, s_ready;
+static uint8_t  s_prof, s_gain = 3u;        /* receive profile: 0 A (1200/1800), 1 B (1200/2400), 2 ALT; FSK RX gain 0-3 */
+static uint16_t s_csync;                  /* sync words found while a carrier was there */
+static const char *const PROF[3] = { "1K2 A", "1K2 B", "1K2 ALT" };
 static uint16_t s_txdelay, s_slot;  /* ms */
 static uint8_t  s_persist;
 static bool     s_fulldup;
@@ -240,7 +243,8 @@ static void conf_flush(void)
 	s_save_ms = gAppsUptimeMs;
 	if (!s_dirty)
 		return;
-	s_fc.rxmode = s_rxmode;
+	s_fc.rxmode = s_prof == 2u ? 1u : s_prof == 1u ? 2u : 0u;
+	s_fc.pad[0] = (uint8_t)(s_gain ^ 3u);
 	s_fc.check = s_check;
 	s_fc.ready = s_ready;
 	if (!st || st->save(CONF_KEY, &s_fc, sizeof s_fc) == sizeof s_fc)
@@ -533,7 +537,9 @@ static void conf_load(void)
 		s_fc.check = c[1];
 		s_fc.ready = c[2];
 	}
-	s_rxmode = s_fc.rxmode & 1u;
+	s_prof = s_fc.rxmode == 1u ? 2u : s_fc.rxmode == 2u ? 1u : 0u;
+	s_rxmode = s_prof == 2u;
+	s_gain = (uint8_t)((s_fc.pad[0] ^ 3u) & 3u);
 	s_check = s_fc.check ? 1u : 0u;
 	s_ready = s_fc.ready ? 1u : 0u;
 	for (unsigned i = 0; i < NOWN; i++)
@@ -594,7 +600,8 @@ static void list_key(KEY_Code_t k)
 		conf_save();
 		freq_apply();
 		break;
-	case KEY_HASH:                       /* power: as the radio, HIGH, LOW */
+	case KEY_EQUALS:                     /* power: as the radio, HIGH, LOW (# is the system's F key: F ▲ sends it) */
+	case KEY_HASH:
 		s_fc.power = s_fc.power == AS_RADIO ? (uint8_t)POWER_HIGH : s_fc.power == POWER_HIGH ? (uint8_t)POWER_LOW : AS_RADIO;
 		conf_save();
 		freq_apply();
@@ -782,6 +789,19 @@ static void rx_arm(void)
 	else
 		FSKRX_SetSync(0, 0);
 	FSKRX_Start(s_rxmode);               /* the chip armed as the system's APRS receiver arms it */
+	{
+		/* REG_58: bits 12-10 RX mode (7 FFSK 1200/1800, 4 FFSK 1200/2400), 9-8 RX gain, 3-1 RX bandwidth */
+		uint16_t r = BK4819_ReadRegister(BK4819_REG_58);
+		uint16_t n = (uint16_t)((r & ~(3u << 8)) | (uint16_t)s_gain << 8);
+		if (s_prof == 1u)
+			n = (uint16_t)((n & ~(7u << 10) & ~(7u << 1)) | 4u << 10 | 3u << 1);
+		if (n != r) {
+			uint16_t r59 = s_rxmode ? (uint16_t)(1u << 3) : 0u;
+			BK4819_WriteRegister(BK4819_REG_58, n);
+			BK4819_WriteRegister(BK4819_REG_59, (uint16_t)(0x4000u | r59));
+			BK4819_WriteRegister(BK4819_REG_59, (uint16_t)(0x1000u | r59));
+		}
+	}
 	BK4819_TakeFlags(BK4819_INT_FSK_RX);
 	s_rx_on = true;
 	s_in_packet = false;
@@ -936,6 +956,8 @@ static void rx_poll(void)
 	f = BK4819_TakeFlags(BK4819_INT_FSK_RX);
 	if (f & BK4819_INT_FSK_SYNC) {
 		s_syncs++;
+		if (RADIO_Carrier())
+			s_csync++;
 		s_redraw = true;
 		s_in_packet = true;
 		s_words = 0;
@@ -1180,7 +1202,7 @@ static void draw_list(bool full)
 	}
 	o = put(b, "*BW:");
 	o = put(o, s_fc.narrow == AS_RADIO ? "RADIO" : s_fc.narrow ? "12.5" : "25");
-	o = put(o, " #PW:");
+	o = put(o, " =PW:");
 	put(o, s_fc.power == AS_RADIO ? "RADIO" : s_fc.power == POWER_LOW ? "LOW" : "HIGH");
 	Print(8, b, COLOR_DIM);
 	if (s_typed) {
@@ -1226,7 +1248,12 @@ static void draw_raw(bool full)
 	o = num(o, RAW_PAGES);
 	o = put(o, " W ");
 	o = num(o, s_wl);
-	o = put(o, s_rxmode ? " ALT" : " 1K2");
+	*o++ = ' ';
+	o = put(o, PROF[s_prof]);
+	*o++ = ' ';
+	*o++ = 'G';
+	*o++ = (char)('0' + s_gain);
+	*o = 0;
 	put(o, "    ");
 	Print(0, b, COLOR_ACCENT);
 	for (unsigned h = 0; h < 2u; h++) {
@@ -1306,8 +1333,10 @@ static void draw(bool full)
 	num(o, s_den);
 	Print(5, b, s_drop || s_den ? COLOR_WARN : COLOR_TEXT);
 
-	o = put(b, "SYNC ");                 /* packets the chip's modem found; the last one: FIFO words read, HDLC flags in them */
+	o = put(b, "SYNC ");                 /* packets the chip's modem found (with a carrier); the last one: FIFO words, HDLC flags */
 	o = num(o, s_syncs);
+	*o++ = '/';
+	o = num(o, s_csync);
 	o = put(o, " W ");
 	o = num(o, s_wl);
 	o = put(o, " FL ");
@@ -1318,7 +1347,11 @@ static void draw(bool full)
 	if (s_why)
 		Print(8, s_why, COLOR_WARN);
 	else {
-		o = put(b, s_rxmode ? "1K2 ALT " : "1K2 ");
+		o = put(b, PROF[s_prof]);
+		o = put(o, " G");
+		*o++ = (char)('0' + s_gain);
+		*o++ = ' ';
+		*o = 0;
 		o = put(o, s_check ? "AX25" : "ANY FRAME");
 		put(o, s_ready ? " READY" : "");
 		Print(8, b, COLOR_DIM);
@@ -1350,7 +1383,7 @@ static void enter(void)
 	s_why = W ? 0 : "NO SCRATCH RAM";
 	s_chip = BK4819_ReadRegister(0x00u);
 	s_r73_set = false;
-	s_syncs = s_wl = s_fl = s_rawn = 0;
+	s_syncs = s_csync = s_wl = s_fl = s_rawn = 0;
 	{
 		char *o = put(s_heard, "RF CHIP ");
 		for (int i = 12; i >= 0; i -= 4)
@@ -1450,7 +1483,16 @@ static AppsResult_t key(KEY_Code_t k)
 	case KEY_EXIT:
 		return APPS_EXIT;
 	case KEY_STAR:
-		s_rxmode ^= 1u;
+		s_prof = (uint8_t)((s_prof + 1u) % 3u);
+		s_rxmode = s_prof == 2u;
+		s_inv = false;
+		if (s_open && !s_keyed)
+			rx_arm();
+		conf_save();
+		break;
+	case KEY_2:                          /* # is the system's F key; F ▲ still sends it */
+	case KEY_HASH:
+		s_gain = (uint8_t)((s_gain + 1u) & 3u);
 		s_inv = false;
 		if (s_open && !s_keyed)
 			rx_arm();
@@ -1466,7 +1508,7 @@ static AppsResult_t key(KEY_Code_t k)
 		break;
 	case KEY_0:
 		s_rx = s_tx = s_in = s_drop = s_bad = s_den = 0;
-		s_syncs = s_wl = s_fl = 0;
+		s_syncs = s_csync = s_wl = s_fl = 0;
 		s_why = 0;
 		break;
 	default:
@@ -1531,4 +1573,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("KISS TNC", enter, key, tick, leave,
-            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* 1K2 / 1K2 ALT\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* RX A / B / ALT\n2 RX GAIN 0-3\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");

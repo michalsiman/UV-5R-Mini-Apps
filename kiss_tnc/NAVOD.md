@@ -18,18 +18,18 @@ z FSK FIFO, ACKMODE, CSMA, ladění přes KISS). Největší otevřená otázka 
 
 **Frekvence přímo v aplikaci:** `MENU` otevře seznam: `RADIO AS SET` (jak je nastavené rádio), 144.800 APRS EU,
 144.390 APRS US, 145.825 ISS a vlastní `OWN1`–`OWN3`. Šipkami vyber, `MENU` potvrdí. Na řádku OWN napiš šest číslic,
-třeba `433625` = 433,625 MHz. V seznamu `*` přepíná šířku pásma (rádio / 12,5 / 25 kHz) a `#` výkon (rádio / HIGH / LOW).
+třeba `433625` = 433,625 MHz. V seznamu `*` přepíná šířku pásma (rádio / 12,5 / 25 kHz) a `=` výkon (rádio / HIGH / LOW). Klávesu `#` si firmware bere jako F.
 Volba se pamatuje a použije při každém otevření aplikace. Po EXIT je rádio zpět, jak bylo.
 
-Klávesy: `*` přijímací modem `1K2` (výchozí, Bell 202 1200/2200 Hz) ↔ `1K2 ALT` (1200/2400 Hz), oba 1200 Bd, `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
+Klávesy: `*` přijímací profil `1K2 A` (výchozí, demodulátor 1200/1800 Hz jako TA1JS) → `1K2 B` (demodulátor 1200/2400 Hz, jinak stejně) → `1K2 ALT`, `2` zesílení FSK přijímače `G0`–`G3` (výchozí G3), `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
 `5` párování Bluetooth, `0` nulování čítačů, `EXIT` konec.
 
 ## Když příjem nic nedekóduje
 
 Řádek `SYNC … W … FL …` ukazuje, kam až příjem dojde:
-* `SYNC`: kolik packetů modem čipu zachytil. Zůstává 0? Modem je jako FSK vůbec nezachytí.
+* `SYNC n/c`: kolik packetů modem čipu zachytil, `c` z nich při nosné. Zachycení bez nosné je jen šum.
 * `W`: kolik slov (po 2 bajtech) se z posledního packetu přečetlo, nejvýš 125.
-* `FL`: kolik příznaků HDLC (`0x7E`) v nich dekodér našel. 0 znamená, že bity nevypadají jako packet radio.
+* `FL`: kolik příznaků HDLC (`0x7E`) v nich dekodér našel. Kolem 8 je náhoda (šum). Skutečný packet má na začátku desítky příznaků, takže FL nad 20 znamená, že demodulátor bity chytá.
 * `BAD` na řádku `RX`: rámce, které se našly, ale nesedí jim kontrolní součet.
 
 Klávesa `9` ukáže surová data posledního packetu (šipky stránkují, EXIT zpět). Stačí je vyfotit. Z PC je stáhne
