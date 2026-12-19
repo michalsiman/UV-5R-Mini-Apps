@@ -306,6 +306,21 @@ check(unkiss(r.uart.slice(u0)).some(f => f.cmd === 0 && hex(f.data) === hex(UA))
   check(!!(await until(r, () => lastText(r, /^1K2 /)?.startsWith('1K2 A G3 '), 'back to A G3')), `and back: ${lastText(r, /^1K2 /)}`);
 }
 
+// 6: the receive test table; 4 starts AUTO (shown on the main screen too), 4 again stops it
+{
+  const t = r.texts.length, pr = async k => { r.press(k); await r.idle(75); };
+  await pr(15);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^A3< +\d+ +\d+ +\d+ +\d+/.test(x)), 'table')), `6 shows the table: ${r.texts.slice(t).filter(x => /^(P1|    PKT|A[0-3])/.test(x)).slice(0, 6).join(' | ')}`);
+  await pr(13);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^P1\/2 AUTO A3 \d+S/.test(x)), 'auto')), '4: AUTO with the seconds left');
+  await pr(7);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^L3 /.test(x)), 'page 2')), 'DOWN: page 2 (ALT)');
+  await pr(8);
+  check(!!(await until(r, () => lastText(r, /^AUTO 1K2 A G3 /), 'main AUTO')), 'EXIT: the main screen says AUTO');
+  await pr(13);
+  check(!!(await until(r, () => lastText(r, /^1K2 A G3 /), 'auto off')), '4 again: AUTO off');
+}
+
 // the frequency list (MENU): a preset, an own frequency typed in, the bandwidth; kept for the next time
 const K = { MENU: 5, UP: 6, DOWN: 7, EXIT: 8, STAR: 12, HASH: 20, EQ: 0, 0: 16, 1: 9, 2: 10, 3: 11, 4: 13, 5: 14, 6: 15, 7: 17, 8: 18, 9: 19 };
 async function keys(...ks) { for (const k of ks) { r.press(K[k]); await r.idle(75); } }   // a key is held 60 polls

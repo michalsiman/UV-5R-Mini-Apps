@@ -48,7 +48,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.8"
+#define APP_VERSION "0.9"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -176,6 +176,14 @@ static uint8_t  s_rxmode, s_check, s_ready;
 static uint8_t  s_prof, s_gain = 3u;        /* receive profile: 0 A (1200/1800), 1 B (1200/2400), 2 ALT; FSK RX gain 0-3 */
 static uint16_t s_csync;                  /* sync words found while a carrier was there */
 static const char *const PROF[3] = { "1K2 A", "1K2 B", "1K2 ALT" };
+/* 4: AUTO tries the 12 profile x gain pairs in turn, AUTO_MS each; 6 shows what each got (packets with a carrier) */
+#define NCOMBO   12u
+#define AUTO_MS  60000u
+typedef struct { uint16_t n, flsum, flmax, rx; } Combo_t;
+static Combo_t  s_cst[NCOMBO];
+static bool     s_auto, s_lastc;
+static uint32_t s_auto_t;
+static uint8_t  s_statview;              /* 6: the table, page 1..2; 0 = off */
 static uint16_t s_txdelay, s_slot;  /* ms */
 static uint8_t  s_persist;
 static bool     s_fulldup;
@@ -892,6 +900,7 @@ static void rx_frame(const uint8_t *f, unsigned n)
 	s_dedup_len = (uint16_t)n;
 	s_dedup_ms = gAppsUptimeMs;
 	s_rx++;
+	s_cst[s_prof * 4u + s_gain].rx++;
 	heard(f, n);
 	kiss_out(LINK_CABLE, KISS_DATA, f, n);
 	kiss_out(LINK_BT, KISS_DATA, f, n);
@@ -937,6 +946,13 @@ static void rx_end(void)
 		if (n > s_fl)
 			s_fl = n;
 	}
+	if (s_lastc) {
+		Combo_t *c = &s_cst[s_prof * 4u + s_gain];
+		c->n++;
+		c->flsum = (uint16_t)(c->flsum + s_fl);
+		if (s_fl > c->flmax)
+			c->flmax = s_fl;
+	}
 	s_rawn = s_words < RAW_WORDS ? s_words : (uint16_t)RAW_WORDS;
 	for (unsigned i = 0; i < s_rawn; i++)
 		W->raw_last[i] = W->raw[i];
@@ -956,7 +972,8 @@ static void rx_poll(void)
 	f = BK4819_TakeFlags(BK4819_INT_FSK_RX);
 	if (f & BK4819_INT_FSK_SYNC) {
 		s_syncs++;
-		if (RADIO_Carrier())
+		s_lastc = RADIO_Carrier();
+		if (s_lastc)
 			s_csync++;
 		s_redraw = true;
 		s_in_packet = true;
@@ -1278,11 +1295,57 @@ static void draw_raw(bool full)
 	}
 }
 
+static void draw_stat(bool full)
+{
+	char b[32], *o;
+	unsigned first = (s_statview - 1u) * 6u;
+
+	if (full)
+		Clear("RX TEST", "");
+	o = put(b, s_statview == 1u ? "P1/2 " : "P2/2 ");
+	o = put(o, s_auto ? "AUTO " : "STOP ");
+	*o++ = "ABL"[s_prof];
+	*o++ = (char)('0' + s_gain);
+	if (s_auto) {
+		*o++ = ' ';
+		o = num(o, (AUTO_MS - (gAppsUptimeMs - s_auto_t > AUTO_MS ? AUTO_MS : gAppsUptimeMs - s_auto_t)) / 1000u);
+		*o++ = 'S';
+	}
+	put(o, "     ");
+	Print(0, b, COLOR_ACCENT);
+	Print(1, "    PKT AVG MAX RX", COLOR_DIM);
+	for (unsigned r = 0; r < 6u; r++) {
+		unsigned i = first + r;
+		const Combo_t *c = &s_cst[i];
+		o = b;
+		*o++ = "ABL"[i / 4u];
+		*o++ = (char)('0' + i % 4u);
+		*o++ = i == s_prof * 4u + s_gain ? '<' : ' ';
+		for (unsigned k = 0; k < 4u; k++) {
+			uint16_t v = k == 0 ? c->n : k == 1 ? (c->n ? (uint16_t)(c->flsum / c->n) : 0u) : k == 2 ? c->flmax : c->rx;
+			char t[8], *e = num(t, v);
+			unsigned w = (unsigned)(e - t);
+			*o++ = ' ';
+			for (; w < 3u; w++)
+				*o++ = ' ';
+			o = put(o, t);
+		}
+		put(o, "  ");
+		Print(2u + r, b, i == s_prof * 4u + s_gain ? COLOR_TEXT : COLOR_DIM);
+	}
+	Print(8, "4 AUTO  0 CLEAR", COLOR_DIM);
+	Print(9, "L = ALT  FL ~8 NOISE", COLOR_DIM);
+}
+
 static void draw(bool full)
 {
 	char b[32], *o;
 	const Vfo_t *v = APP_Vfo();
 
+	if (s_statview) {
+		draw_stat(full);
+		return;
+	}
 	if (s_rawview) {
 		draw_raw(full);
 		return;
@@ -1347,7 +1410,8 @@ static void draw(bool full)
 	if (s_why)
 		Print(8, s_why, COLOR_WARN);
 	else {
-		o = put(b, PROF[s_prof]);
+		o = put(b, s_auto ? "AUTO " : "");
+		o = put(o, PROF[s_prof]);
 		o = put(o, " G");
 		*o++ = (char)('0' + s_gain);
 		*o++ = ' ';
@@ -1395,7 +1459,8 @@ static void enter(void)
 	s_cable_ms = s_bt_ms = gAppsUptimeMs - 1000u;
 	s_dedup_len = 0;
 	s_tuned = s_host = s_list = s_clear = false;
-	s_rawview = 0;
+	s_rawview = s_statview = 0;
+	s_auto = false;
 	s_typed = 0;
 	s_open = W != 0;
 	{
@@ -1451,6 +1516,21 @@ static AppsResult_t key(KEY_Code_t k)
 		list_key(k);
 		return APPS_STAY;
 	}
+	if (s_statview) {
+		if (k == KEY_UP || k == KEY_DOWN)
+			s_statview = (uint8_t)(3u - s_statview);
+		else if (k == KEY_EXIT || k == KEY_6)
+			s_statview = 0;
+		else if (k == KEY_4) {
+			s_auto = !s_auto;
+			s_auto_t = gAppsUptimeMs;
+		} else if (k == KEY_0) {
+			for (unsigned i = 0; i < NCOMBO; i++)
+				s_cst[i].n = s_cst[i].flsum = s_cst[i].flmax = s_cst[i].rx = 0;
+		}
+		s_clear = true;
+		return APPS_STAY;
+	}
 	if (s_rawview) {
 		if (k == KEY_UP)
 			s_rawview = (uint8_t)(s_rawview > 1u ? s_rawview - 1u : RAW_PAGES);
@@ -1459,6 +1539,17 @@ static AppsResult_t key(KEY_Code_t k)
 		else if (k == KEY_EXIT || k == KEY_9)
 			s_rawview = 0;
 		s_clear = true;
+		return APPS_STAY;
+	}
+	if (k == KEY_6 && s_open) {
+		s_statview = 1;
+		s_clear = true;
+		return APPS_STAY;
+	}
+	if (k == KEY_4 && s_open) {
+		s_auto = !s_auto;
+		s_auto_t = gAppsUptimeMs;
+		s_redraw = true;
 		return APPS_STAY;
 	}
 	if (k == KEY_9 && s_open) {
@@ -1560,10 +1651,22 @@ static AppsResult_t tick(bool full)
 			}
 		}
 		rx_poll();
+		if (s_auto && !s_in_packet && gAppsUptimeMs - s_auto_t >= AUTO_MS) {
+			unsigned i = (s_prof * 4u + s_gain + 1u) % NCOMBO;
+			s_prof = (uint8_t)(i / 4u);
+			s_gain = (uint8_t)(i % 4u);
+			s_rxmode = s_prof == 2u;
+			s_inv = false;
+			s_auto_t = gAppsUptimeMs;
+			rx_arm();
+			s_redraw = true;
+		}
 	}
 	channel_access();
 	if (s_dirty && !s_keyed && gAppsUptimeMs - s_save_ms >= SAVE_TRY_MS)
 		conf_flush();
+	if (s_statview && s_auto)
+		s_redraw = true;            /* the seconds left */
 	if (full || s_clear || (s_redraw && gAppsUptimeMs - s_draw_ms >= 200u)) {
 		draw(full || s_clear);
 		s_redraw = s_clear = false;
@@ -1573,4 +1676,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("KISS TNC", enter, key, tick, leave,
-            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* RX A / B / ALT\n2 RX GAIN 0-3\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* RX A / B / ALT\n2 RX GAIN 0-3\n4 AUTO RX TEST\n6 RX TEST TABLE\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");

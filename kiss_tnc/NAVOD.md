@@ -32,6 +32,12 @@ Klávesy: `*` přijímací profil `1K2 A` (výchozí, demodulátor 1200/1800 Hz 
 * `FL`: kolik příznaků HDLC (`0x7E`) v nich dekodér našel. Kolem 8 je náhoda (šum). Skutečný packet má na začátku desítky příznaků, takže FL nad 20 znamená, že demodulátor bity chytá.
 * `BAD` na řádku `RX`: rámce, které se našly, ale nesedí jim kontrolní součet.
 
+**Automatický test příjmu.** Klávesa `4` zapne `AUTO`: aplikace každou minutu přepne na další z 12 kombinací
+(profil A/B/ALT × zesílení 0–3) a ke každé si zapisuje packety přijaté s nosnou. Klávesa `6` ukáže tabulku:
+`PKT` počet packetů, `AVG` a `MAX` průměr a maximum příznaků HDLC (kolem 8 = šum, nad 20 = demodulátor chytá bity),
+`RX` dobré rámce. `L` v tabulce znamená ALT, `<` označuje právě zkoušenou kombinaci. Šipky stránkují, v tabulce `4`
+zapne a vypne AUTO a `0` ji vynuluje. Nech běžet aspoň 15–30 minut na 144,800 a tabulku (obě stránky) vyfoť.
+
 Klávesa `9` ukáže surová data posledního packetu (šipky stránkují, EXIT zpět). Stačí je vyfotit. Z PC je stáhne
 `python3 tools/kissradio.py /dev/ttyUSB0 raw`.
 
