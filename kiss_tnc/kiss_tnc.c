@@ -29,7 +29,7 @@
  * TNC, so they cannot be used here. What the host tunes lasts while the app is open: the VFO is put back on EXIT
  * and nothing is saved meanwhile (APP_HoldSaves), as the APRS app does.
  *
- * Keys: * RX modem 1200/1800 <-> 1200/2400, 1 AX.25 check on/off, 3 READY flow control on/off, 5 Bluetooth pairing,
+ * Keys: * RX modem 1K2 (Bell 202 1200/2200, the default) <-> 1K2 ALT (1200/2400), both 1200 bit/s, 1 AX.25 check on/off, 3 READY flow control on/off, 5 Bluetooth pairing,
  * 0 counters to 0, EXIT back. The three settings are kept (one flash write per key press, never per frame).
  */
 #include <stddef.h>
@@ -44,7 +44,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.2"
+#define APP_VERSION "0.3"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -870,12 +870,12 @@ static void draw(bool full)
 	if (s_why)
 		Print(8, s_why, COLOR_WARN);
 	else {
-		o = put(b, s_rxmode ? "2400 " : "1800 ");
-		o = put(o, s_check ? "AX25 CHECK" : "ANY FRAME");
+		o = put(b, s_rxmode ? "1K2 ALT " : "1K2 ");
+		o = put(o, s_check ? "AX25" : "ANY FRAME");
 		put(o, s_ready ? " READY" : "");
 		Print(8, b, COLOR_DIM);
 	}
-	Print(9, s_pair[0] && s_pair[0] != '5' ? s_pair : "* MODE 1 CHK 5 PAIR", COLOR_DIM);
+	Print(9, s_pair[0] && s_pair[0] != '5' ? s_pair : "* MODEM 1 CHK 5 PAIR", COLOR_DIM);
 }
 
 /* ------------------------------------------------------------------ the app */
@@ -1046,4 +1046,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("KISS TNC", enter, key, tick, leave,
-            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\n* RX 1800/2400\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\n* 1K2 / 1K2 ALT\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");

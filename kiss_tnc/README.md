@@ -29,7 +29,7 @@ BK4819: AFSK 1200/2200 Hz out (tone generator), FSK modem in, our own HDLC recei
 
 | Key | What it does (kept across power-off) |
 |---|---|
-| `*` | receive modem 1200/1800 ↔ 1200/2400 (the BK4819 has no exact 1200/2200 pair; test which one hears better) |
+| `*` | receive modem: `1K2` (default: Bell 202, 1200 bit/s, 1200/2200 Hz, the chip set up as TA1JS's UV-K5 firmware receives APRS) ↔ `1K2 ALT` (1200 bit/s, the chip's 1200/2400 Hz FFSK; try it if `1K2` hears nothing). Both are 1200 baud; transmit is always Bell 202 |
 | `1` | AX.25 check on/off: on (default), frames that are not AX.25 are not sent; off for non-AX.25 KISS users |
 | `3` | Reticulum READY (KISS 0x0F) flow control on/off (default off) |
 | `5` | Bluetooth pairing mode |
@@ -38,7 +38,7 @@ BK4819: AFSK 1200/2200 Hz out (tone generator), FSK modem in, our own HDLC recei
 
 The screen shows the frequency, bandwidth (`N`/`W`), power (`HIGH`/`LOW`) and `HOST` once the host has retuned, the links (`CABLE OPEN`, `BT LINK`), the KISS parameters the host sent,
 the state (`IDLE`, `WAITING` for the channel, `SENDING`, `HEARING`), the queue, counters (`RX`, `TX`, `IN` from the
-host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX modem (`1800`/`2400`), and why a transmission was refused (`NO TX PATH HERE`, the TX
+host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX modem (`1K2`/`1K2 ALT`), and why a transmission was refused (`NO TX PATH HERE`, the TX
 lock, …).
 
 ### KISS
@@ -178,7 +178,7 @@ can: some expect another BLE KISS service.
 ## Limits
 
 * **Receive has not been tried on the air.** The radio's audio does not reach the processor, so the BK4819's own FSK
-  modem finds the bits: FFSK 1200/1800 or 1200/2400 (`*`), not exactly Bell 202's 1200/2200, with the register
+  modem finds the bits: `1K2` is its FFSK mode with the second tone moved to Bell 202's 2200 Hz, `1K2 ALT` its 1200/2400 Hz mode, with the register
   values TA1JS's UV-K5 firmware receives APRS with. This is the main open risk. A radio with the
   [receive-audio wire](https://github.com/MegaTheLEGEND/Open-UV5R-Mini/blob/main/docs/RX-WIRE.md) could later use the
   firmware's software Bell 202 demodulator (`src/radio/afsk.c`) instead.

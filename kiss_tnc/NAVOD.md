@@ -16,7 +16,7 @@ z FSK FIFO, ACKMODE, CSMA, ladění přes KISS). Největší otevřená otázka 
 4. Připoj PC programovacím kabelem (115200 8N1) nebo přes Bluetooth LE (`tools/ble_serial.py` z repozitáře firmwaru
    udělá TCP port 5005).
 
-Klávesy: `*` přijímací modem 1200/1800 ↔ 1200/2400, `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
+Klávesy: `*` přijímací modem `1K2` (výchozí, Bell 202 1200/2200 Hz) ↔ `1K2 ALT` (1200/2400 Hz), oba 1200 Bd, `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
 `5` párování Bluetooth, `0` nulování čítačů, `EXIT` konec.
 
 ## Doporučené nastavení hostitele
@@ -70,7 +70,7 @@ LinBPQ: `PROTOCOL=KISS`, `KISSOPTIONS=ACKMODE`, `SPEED=115200`, `MAXFRAME=2`, `P
 
 ## Omezení
 
-* Příjem dělá FSK modem čipu (1200/1800 nebo 1200/2400 Hz, ne přesně 1200/2200). Na vzduchu to zatím nikdo neověřil.
+* Příjem dělá FSK modem čipu: `1K2` je nastavený na Bell 202 (1200/2200 Hz) hodnotami z firmwaru TA1JS pro UV-K5, `1K2 ALT` je 1200/2400 Hz. Obojí je 1200 Bd. Na tomhle rádiu to na vzduchu zatím nikdo neověřil.
 * Modem čte 250 B po každém synchronizačním slově. Rámce tedy drž do ~200 B a okno malé (MAXFRAME 1–2).
 * Během vysílání se nečte kabel (vejde se ~540 B). Při MAXFRAME 2 a PACLEN 128 to nevadí.
 * Systém (verze ≤ 1.0.22) čte bajty z kabelu i jako příkazy monitoru. Textový řádek začínající `!` uvnitř dat by se

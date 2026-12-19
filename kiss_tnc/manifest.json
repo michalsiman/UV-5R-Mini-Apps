@@ -1,12 +1,12 @@
 {
   "name": "KISS TNC",
   "title": "KISS TNC",
-  "version": "0.2",
+  "version": "0.3",
   "author": "@michalsiman",
   "category": "Digital",
   "description": "A general packet radio TNC: 1200 bit/s AFSK AX.25 for any KISS host (Linux AX.25, LinBPQ, Pat, BBS terminals, APRS clients), over the programming cable or Bluetooth LE. Connected mode, file transfer, ACKMODE, and frequency, bandwidth and power set by the host (KISS SETHARDWARE, MeshCore's sub-commands).",
   "source": "kiss_tnc.c",
   "system": "1.0.22",
-  "news": "The host can read and set frequency, bandwidth and TX power over KISS (SETHARDWARE 6, MeshCore's sub-commands). Packets go without the side's sub-audio tone and PTT ID.",
+  "news": "RX modem labels: 1K2 (Bell 202 1200/2200, default) and 1K2 ALT (1200/2400); both are 1200 bit/s. The host can read and set frequency, bandwidth and TX power over KISS (SETHARDWARE 6, MeshCore's sub-commands). Packets go without the side's sub-audio tone and PTT ID.",
   "warning": "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 }
