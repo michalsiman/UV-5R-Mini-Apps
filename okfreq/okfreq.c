@@ -1,0 +1,436 @@
+/* Open-UV5R-Mini: OK FREQS, Czech frequencies in groups: calling and simplex, the OK0 repeaters, the shared and
+ * licence-free channels, and air and weather to listen to. MENU on a frequency tunes the VFO of the selected side to
+ * it: a repeater with its shift and its CTCSS tone on transmit, the rest simplex with no tone.
+ *
+ * A simplex frequency leaves the app for the main screen (APPS_TUNE). APPS_TUNE clears the shift, so a repeater is set
+ * on gVfo here (APP_TuneFreq for VFO mode, then the shift and the tone, as NEAR RPTRS does) and the app closes with
+ * APPS_EXIT, which goes back to the menu it was opened from.
+ *
+ * Tuning changes nothing about where transmitting is allowed: the radio's TX limits still apply, and each group's note
+ * says who may transmit there. Data: see DATA.md beside this file.
+ *
+ * Keys: UP / DOWN choose, MENU opens a group or tunes, two digits go to that row of a group, EXIT back. */
+#include "app/userapp.h"
+#include "app/keys.h"
+#include "radio/radio.h"
+#include "ui/screen_main.h"
+#include "ui/screen_menu.h"
+
+#define APP_VERSION "1.0"
+#define APP_AUTHOR  "@michalsiman"
+#define APP_SYSTEM  "1.0.18"
+
+enum { F_NARROW = 1, F_RX = 2, F_1W = 4, F_5W = 8 };   /* narrow FM; listen only; the most a shared channel allows */
+
+typedef struct {
+	uint32_t f;                             /* receive, 10 Hz */
+	int16_t  off;                           /* transmit - receive, kHz; 0 simplex */
+	uint16_t tone;                          /* CTCSS on transmit, 0.1 Hz; 0 none */
+	uint8_t  fl;
+	char     name[20];                      /* the row: 19 characters fit beside the corner */
+} Ent_t;
+
+/* Sources and dates: DATA.md. */
+static const Ent_t CALL[] = {
+	{ 14550000u, 0, 0, 0, "2M VOLACI S20" },
+	{ 14552500u, 0, 0, 0, "2M SIMPLEX 145.525" },
+	{ 14555000u, 0, 0, 0, "2M SIMPLEX 145.550" },
+	{ 14557500u, 0, 0, 0, "2M SIMPLEX 145.575" },
+	{ 14480000u, 0, 0, 0, "APRS 144.800" },
+	{ 14580000u, 0, 0, F_RX, "ISS HLAS" },
+	{ 14582500u, 0, 0, 0, "ISS APRS" },
+	{ 43350000u, 0, 0, 0, "70CM VOLACI U280" },
+	{ 43340000u, 0, 0, 0, "70CM SIMPL. 433.400" },
+	{ 43342500u, 0, 0, 0, "70CM SIMPL. 433.425" },
+	{ 43345000u, 0, 0, 0, "70CM SIMPL. 433.450" },
+	{ 43347500u, 0, 0, 0, "70CM SIMPL. 433.475" },
+	{ 43352500u, 0, 0, 0, "70CM SIMPL. 433.525" },
+	{ 43355000u, 0, 0, 0, "70CM SIMPL. 433.550" },
+	{ 43357500u, 0, 0, 0, "70CM SIMPL. 433.575" },
+	{ 43780000u, 0, 0, F_RX, "ISS REPEATER DOLU" },
+};
+
+static const Ent_t RPT2[] = {
+	{ 14566250u, -600, 1035, 0, "OK0AA MESNICE" },
+	{ 14576250u, -600, 885, 0, "OK0AC DRAHLIN" },
+	{ 14576250u, -600, 1365, 0, "OK0ACC OBECNICE" },
+	{ 14560000u, -600, 0, 0, "OK0AD OSTRAVA-PORUB" },
+	{ 14561250u, -600, 0, 0, "OK0AE KRKAVEC" },
+	{ 14573750u, -600, 0, 0, "OK0AH UHERSKY BROD" },
+	{ 14572500u, -600, 0, 0, "OK0B JABLONEC N.N." },
+	{ 14570000u, -600, 1365, 0, "OK0C CERNA HORA" },
+	{ 14565000u, -600, 885, 0, "OK0D LYSA HORA" },
+	{ 14558750u, -600, 0, 0, "OK0DHD BLANSKO" },
+	{ 14565000u, -600, 1000, 0, "OK0E KLINOVEC" },
+	{ 14557500u, -600, 0, 0, "OK0EB KLET" },
+	{ 14577500u, -600, 1365, 0, "OK0F SUCHY VRCH" },
+	{ 14567500u, -600, 885, 0, "OK0H DEVIN" },
+	{ 14578750u, -600, 0, 0, "OK0I TEPLICE" },
+	{ 14575000u, -600, 885, 0, "OK0K KLADNO" },
+	{ 14573750u, -600, 0, 0, "OK0L KLATOVY" },
+	{ 14560000u, -600, 885, 0, "OK0N PRAHA-ZIZKOV" },
+	{ 14560000u, -600, 1365, 0, "OK0O OLOMOUC" },
+	{ 14563750u, -600, 1365, 0, "OK0OZL ZLIN" },
+	{ 14571250u, -600, 885, 0, "OK0PI PISEK-JARNIK" },
+	{ 14578750u, -600, 1188, 0, "OK0S PARDUBICE" },
+	{ 14578750u, -600, 885, 0, "OK0T TEPLICE-DOUBRA" },
+	{ 14561250u, -600, 719, 0, "OK0YSF KOTVRDOVICE" },
+};
+
+static const Ent_t RPT70[] = {
+	{ 43892500u, -7600, 885, 0, "OK0BAB BRNO-LESNA" },
+	{ 43875000u, -7600, 885, 0, "OK0BAD PISEK-BRDY" },
+	{ 43885000u, -7600, 885, 0, "OK0BAF SVRATOUCH" },
+	{ 43860000u, -7600, 0, 0, "OK0BAF SVRATOUCH 2" },
+	{ 43930000u, -7600, 885, 0, "OK0BAP LITOMYSL" },
+	{ 43912500u, -7600, 885, 0, "OK0BBF SUCHY VRCH" },
+	{ 43907500u, -7600, 0, 0, "OK0BBK KOZAKOV" },
+	{ 43870000u, -7600, 1365, 0, "OK0BC LYSA HORA KRK" },
+	{ 43890000u, -7600, 0, 0, "OK0BCA LISCI HORA" },
+	{ 43877500u, -7600, 825, 0, "OK0BCN NACHOD" },
+	{ 43865000u, -7600, 825, 0, "OK0BD OSTRAVA" },
+	{ 43942500u, -7600, 825, 0, "OK0BDL LYSA HORA" },
+	{ 43865000u, -7600, 885, 0, "OK0BE KLINOVEC" },
+	{ 43921250u, -7600, 885, 0, "OK0BEA KLASTEREC N." },
+	{ 43927500u, -7600, 885, 0, "OK0BEZ ZATEC" },
+	{ 43927500u, -7600, 885, 0, "OK0BF HOLY KOPEC" },
+	{ 43885000u, -7600, 885, 0, "OK0BG C.BUDEJOVICE" },
+	{ 43900000u, -7600, 885, 0, "OK0BH DEVIN" },
+	{ 43922500u, -7600, 885, 0, "OK0BHJ KARASIN" },
+	{ 43925000u, -7600, 885, 0, "OK0BHS TRAVICNA" },
+	{ 43942500u, -7600, 885, 0, "OK0BKA KNEZEVES" },
+	{ 43932500u, -7600, 885, 0, "OK0BKO BLANSKO" },
+	{ 43862500u, -7600, 885, 0, "OK0BNH CERNOLICE" },
+	{ 43877500u, -7600, 885, 0, "OK0BNJ KOZLOV" },
+	{ 43867500u, -7600, 885, 0, "OK0BPL PLZEN-RADYNE" },
+	{ 43872500u, -7600, 770, 0, "OK0BR PRAHA-BRDY" },
+	{ 43937500u, -7600, 1035, 0, "OK0BRN BRNO-KOHOUTO" },
+	{ 43875000u, -7600, 1188, 0, "OK0BS PARDUBICE" },
+	{ 43915000u, -7600, 885, 0, "OK0BZ ZNOJMO" },
+	{ 43940000u, -7600, 797, 0, "OK0BZR VYSOKE U ZDA" },
+	{ 43830000u, -7600, 885, 0, "OK0DAS SNEZKA" },
+	{ 43863750u, -7600, 0, 0, "OK0DIT DEVET KRIZU" },
+	{ 43837500u, -7600, 770, 0, "OK0DNS JESTEDKA" },
+	{ 43948750u, -7600, 885, 0, "OK0DOV OSTRAVA-PORU" },
+	{ 43895000u, -7600, 797, 0, "OK0N PRAHA-ZIZKOV" },
+	{ 43955000u, -7600, 885, 0, "OK0NCC CUKRAK" },
+	{ 43880000u, -7600, 885, 0, "OK0T TEPLICE" },
+	{ 43935000u, -7600, 885, 0, "OK0X PRADED" },
+};
+
+static const Ent_t SHARED[] = {
+	{ 17265000u, 0, 0, F_NARROW | F_5W, "172.650 MHZ  5 W" },
+	{ 17272500u, 0, 0, F_NARROW | F_1W, "172.725 MHZ  1 W" },
+	{ 17295000u, 0, 0, F_NARROW | F_5W, "172.950 MHZ  5 W" },
+	{ 17297500u, 0, 0, F_NARROW | F_5W, "172.975 MHZ  5 W" },
+	{ 17305000u, 0, 0, F_NARROW | F_1W, "173.050 MHZ  1 W" },
+	{ 44220000u, 0, 0, F_NARROW | F_5W, "442.200 MHZ  5 W" },
+	{ 44222500u, 0, 0, F_NARROW | F_5W, "442.225 MHZ  5 W" },
+	{ 44225000u, 0, 0, F_NARROW | F_5W, "442.250 MHZ  5 W" },
+	{ 44227500u, 0, 0, F_NARROW | F_5W, "442.275 MHZ  5 W" },
+	{ 44849000u, 0, 0, F_NARROW | F_5W, "448.490 MHZ  5 W" },
+	{ 44857000u, 0, 0, F_NARROW | F_5W, "448.570 MHZ  5 W" },
+	{ 44861000u, 0, 0, F_NARROW | F_5W, "448.610 MHZ  5 W" },
+	{ 44977000u, 0, 0, F_NARROW | F_1W, "449.770 MHZ  1 W" },
+	{ 44981000u, 0, 0, F_NARROW | F_1W, "449.810 MHZ  1 W" },
+};
+
+static const Ent_t AIR[] = {
+	{ 12150000u, 0, 0, F_RX, "NOUZOVA 121.500" },
+	{ 12610000u, 0, 0, F_RX, "INFO ZAPAD 126.100" },
+	{ 13617500u, 0, 0, F_RX, "INFO VYCHOD 136.175" },
+	{ 13627500u, 0, 0, F_RX, "INFO MORAVA 136.275" },
+	{ 12552500u, 0, 0, F_RX, "VOLMET 125.525" },
+	{ 12215833u, 0, 0, F_RX, "PRG ATIS 122.160" },
+	{ 12005833u, 0, 0, F_RX, "PRG DEL 120.060" },
+	{ 12190833u, 0, 0, F_RX, "PRG GND 121.910" },
+	{ 13455833u, 0, 0, F_RX, "PRG TWR 134.560" },
+	{ 11810833u, 0, 0, F_RX, "PRG TWR2 118.110" },
+	{ 12052500u, 0, 0, F_RX, "PRAHA APP 120.530" },
+	{ 12757500u, 0, 0, F_RX, "PRAHA APP2 127.580" },
+	{ 13110000u, 0, 0, F_RX, "BRQ ATIS 131.105" },
+	{ 11960000u, 0, 0, F_RX, "BRQ TWR 119.605" },
+	{ 12542500u, 0, 0, F_RX, "BRQ GND 125.430" },
+	{ 12735000u, 0, 0, F_RX, "BRQ APP 127.350" },
+	{ 11805000u, 0, 0, F_RX, "OSR ATIS 118.055" },
+	{ 12852500u, 0, 0, F_RX, "OSR DEL 128.525" },
+	{ 12080000u, 0, 0, F_RX, "OSR TWR 120.805" },
+	{ 11870000u, 0, 0, F_RX, "OSR TWR2 118.700" },
+	{ 11937500u, 0, 0, F_RX, "OSR APP 119.375" },
+	{ 12764167u, 0, 0, F_RX, "KLV ATIS 127.640" },
+	{ 12122500u, 0, 0, F_RX, "KLV TWR 121.230" },
+	{ 11865000u, 0, 0, F_RX, "KLV APP 118.650" },
+	{ 12015000u, 0, 0, F_RX, "PED TWR 120.155" },
+	{ 12020000u, 0, 0, F_RX, "PED TWR2 120.205" },
+	{ 12836667u, 0, 0, F_RX, "PED RADAR 128.365" },
+	{ 12405000u, 0, 0, F_RX, "RADAR SEC 124.050" },
+	{ 12712500u, 0, 0, F_RX, "ACC SL 127.125" },
+	{ 12782500u, 0, 0, F_RX, "ACC NL 127.825" },
+};
+
+typedef struct {
+	const char  *name;
+	const char  *title;                     /* the group's own screen: short, the corner beside it */
+	const Ent_t *list;                      /* 0: made by gen() */
+	uint8_t      n;
+	const char  *note;                      /* under a group's name in the group list */
+} Group_t;
+
+#define COUNT(a) ((uint8_t)(sizeof (a) / sizeof (a)[0]))
+
+static const Group_t GROUPS[] = {
+	{ "VOLACI A SIMPLEX", "VOLANI",   CALL,   COUNT(CALL),   "S LICENCI RADIOAMAT." },
+	{ "PREVADECE 2M",     "PREV 2M",  RPT2,   COUNT(RPT2),   "S LICENCI, TON SAM" },
+	{ "PREVADECE 70CM",   "PREV 70CM", RPT70,  COUNT(RPT70),  "S LICENCI, TON SAM" },
+	{ "SDILENE KANALY",   "SDILENE",  SHARED, COUNT(SHARED), "VO-R/16, UZKE FM" },
+	{ "PMR446",           "PMR446",   0,      16,            "S UV-5R JEN POSLECH" },
+	{ "LPD433",           "LPD433",   0,      69,            "S UV-5R JEN POSLECH" },
+	{ "LETECTVI",         "LETECTVI", AIR,    COUNT(AIR),    "JEN POSLECH" },
+};
+#define NG ((int)COUNT(GROUPS))
+#define G_PMR 4
+#define G_LPD 5
+
+static int8_t  s_g;                         /* the open group, -1 the group list */
+static uint8_t s_sel, s_top, s_gsel, s_gtop;
+static int8_t  s_typed;                     /* the first of two digits, or -1 */
+static bool    s_full;                      /* the rows changed: draw them all */
+static Ent_t   s_gen;                       /* PMR446 and LPD433 rows are made here */
+static char    s_rows[UI_MENU_ROWS][20], s_value[16], s_note[22];
+
+static char *put(char *o, const char *s)
+{
+	while (*s)
+		*o++ = *s++;
+	*o = 0;
+	return o;
+}
+
+/* "PMR 1" ... "LPD 69" and their frequencies: 446.00625 + 12.5 kHz a channel, 433.075 + 25 kHz a channel */
+static const Ent_t *gen(int g, int i)
+{
+	char *o;
+
+	if (g == G_PMR) {
+		s_gen.f = 44600625u + (uint32_t)i * 1250u;
+		s_gen.fl = F_NARROW | F_RX;       /* PMR446: 0.5 W and a fixed antenna */
+		o = put(s_gen.name, "PMR ");
+	} else {
+		s_gen.f = 43307500u + (uint32_t)i * 2500u;
+		s_gen.fl = F_RX;                  /* LPD433: 10 mW */
+		o = put(s_gen.name, "LPD ");
+	}
+	s_gen.off = 0;
+	s_gen.tone = 0;
+	PutInt(o, i + 1);
+	return &s_gen;
+}
+
+static const Ent_t *ent(int g, int i)
+{
+	return GROUPS[g].list ? &GROUPS[g].list[i] : gen(g, i);
+}
+
+/* "-600K  T88.5", "-7.6M", "NFM MAX 5 W", "JEN POSLECH" */
+static void note_of(char *b, const Ent_t *e)
+{
+	char *o = b;
+
+	*o = 0;
+	if (e->fl & F_RX) {
+		put(o, "JEN POSLECH");
+		return;
+	}
+	if (e->fl & (F_1W | F_5W)) {
+		put(o, e->fl & F_1W ? "NFM MAX 1 W" : "NFM MAX 5 W");
+		return;
+	}
+	if (e->off) {
+		int k = e->off < 0 ? -e->off : e->off;
+		*o++ = e->off < 0 ? '-' : '+';
+		if (k % 1000) {
+			if (k >= 1000) {
+				o = PutInt(o, k / 1000);
+				*o++ = '.';
+				o = PutInt(o, k % 1000 / 100);
+				*o++ = 'M';
+			} else {
+				o = PutInt(o, k);
+				*o++ = 'K';
+			}
+		} else {
+			o = PutInt(o, k / 1000);
+			*o++ = 'M';
+		}
+		*o = 0;
+	} else
+		o = put(o, e->fl & F_NARROW ? "NFM" : "FM");
+	if (e->tone) {
+		o = put(o, "  T");
+		o = PutInt(o, e->tone / 10);
+		*o++ = '.';
+		o = PutInt(o, e->tone % 10);
+		*o = 0;
+	}
+}
+
+static void corner(char *c, int sel, int n)
+{
+	char *p = c;
+
+	if (s_typed >= 0) {
+		p = PutInt(p, s_typed);
+		put(p, "_");
+		return;
+	}
+	p = PutInt(p, sel + 1);
+	*p++ = '/';
+	PutInt(p, n);
+}
+
+static void draw(bool full)
+{
+	UiMenu_t m;
+	int n, sel, top;
+
+	full = full || s_full;
+	s_full = false;
+	memset(&m, 0, sizeof m);
+	m.cursor = -1;
+	if (s_g < 0) {
+		n = NG;
+		sel = s_gsel;
+		top = s_gtop;
+		m.title = "OK FREQS";
+		for (int r = 0; r < UI_MENU_ROWS && top + r < n; r++) {
+			m.name[r] = GROUPS[top + r].name;
+			m.num[r] = (uint8_t)(top + r + 1);   /* the digit that opens it */
+		}
+		PutInt(s_value, GROUPS[sel].n);
+		m.value = s_value;
+		m.note = GROUPS[sel].note;
+	} else {
+		const Ent_t *e;
+		n = GROUPS[s_g].n;
+		sel = s_sel;
+		top = s_top;
+		m.title = GROUPS[s_g].title;
+		for (int r = 0; r < UI_MENU_ROWS && top + r < n; r++) {
+			e = ent(s_g, top + r);
+			memcpy(s_rows[r], e->name, sizeof s_rows[r]);
+			m.name[r] = s_rows[r];
+		}
+		e = ent(s_g, sel);
+		UI_FormatFreq(s_value, e->f);
+		note_of(s_note, e);
+		m.value = s_value;
+		m.note = s_note;
+	}
+	m.count = (uint8_t)n;
+	m.sel = (uint8_t)sel;
+	m.top = (uint8_t)top;
+	m.corner_warn = s_typed >= 0;
+	corner(m.corner, sel, n);
+	UI_MenuDraw(&m, full);
+}
+
+/* the selection to row i of n, the top following it */
+static void go(uint8_t *sel, uint8_t *top, int i)
+{
+	uint8_t t = *top;
+
+	*sel = (uint8_t)i;
+	if (i < t)
+		t = (uint8_t)i;
+	if (i >= t + UI_MENU_ROWS)
+		t = (uint8_t)(i - UI_MENU_ROWS + 1);
+	if (t != *top)
+		s_full = true;
+	*top = t;
+}
+
+static AppsResult_t tune(const Ent_t *e)
+{
+	if (!e->off) {
+		gVfo.mod = MOD_AUTO;                /* AM in the air band, FM elsewhere */
+		gVfo.narrow = (e->fl & F_NARROW) != 0;
+		gVfo.rx_tone = gVfo.tx_tone = 0;
+		gAppsTune = e->f;
+		return APPS_TUNE;
+	}
+	if (!APP_TuneFreq(e->f))
+		return APPS_STAY;
+	gVfo.tx_freq = (uint32_t)((int32_t)e->f + (int32_t)e->off * 100);
+	gVfo.rx_only = false;
+	gVfo.mod = MOD_AUTO;
+	gVfo.narrow = (e->fl & F_NARROW) != 0;
+	gVfo.rx_tone = 0;                       /* hear everything on the output */
+	gVfo.tx_tone = e->tone;
+	RADIO_Apply();
+	return APPS_EXIT;
+}
+
+static void enter(void)
+{
+	s_g = -1;
+	s_typed = -1;
+}
+
+static void leave(void) {}
+
+static AppsResult_t key(KEY_Code_t k)
+{
+	int d = KEY_Digit(k);
+	int n = s_g < 0 ? NG : GROUPS[s_g].n;
+	uint8_t *sel = s_g < 0 ? &s_gsel : &s_sel, *top = s_g < 0 ? &s_gtop : &s_top;
+
+	if (k == KEY_ACT_EXIT) {
+		if (s_typed >= 0)
+			s_typed = -1;
+		else if (s_g >= 0) {
+			s_g = -1;
+			s_full = true;
+		} else
+			return APPS_EXIT;
+	} else if (d >= 0) {
+		if (s_g < 0) {                      /* one digit opens a group */
+			if (d >= 1 && d <= NG) {
+				s_gsel = (uint8_t)(d - 1);
+				s_g = (int8_t)s_gsel;
+				s_sel = s_top = 0;
+				s_full = true;
+			}
+		} else if (s_typed < 0 && n >= 10)
+			s_typed = (int8_t)d;
+		else {
+			int i = (s_typed < 0 ? 0 : s_typed * 10) + d;
+			s_typed = -1;
+			if (i >= 1 && i <= n)
+				go(sel, top, i - 1);
+		}
+	} else if (k == KEY_ACT_UP || k == KEY_ACT_DOWN) {
+		s_typed = -1;
+		go(sel, top, k == KEY_ACT_UP ? (*sel ? *sel - 1 : n - 1) : (*sel + 1 < n ? *sel + 1 : 0));
+	} else if (k == KEY_ACT_MENU) {
+		s_typed = -1;
+		if (s_g >= 0)
+			return tune(ent(s_g, s_sel));
+		s_g = (int8_t)s_gsel;
+		s_sel = s_top = 0;
+		s_full = true;
+	} else
+		return APPS_STAY;
+	draw(false);
+	return APPS_STAY;
+}
+
+static AppsResult_t tick(bool full)
+{
+	if (full)
+		draw(true);
+	return APPS_STAY;
+}
+
+USER_APP_FULL("OK FREQS", enter, key, tick, leave, false, false,
+	"UP/DN  VYBER\nMENU  OTEVRIT/NALADIT\n1-7  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
+	"U PREVADECE NASTAVI\n POSUN I TON", 0);
