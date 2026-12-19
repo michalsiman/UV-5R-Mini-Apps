@@ -11,7 +11,6 @@ not reach ctu.gov.cz, aim.rlp.cz or crk.cz. Check them against those sources bef
 | PREVADECE 2M, 70CM | 24 and 38 FM repeaters, shift -600 kHz and -7.6 MHz | see below | amateur licence |
 | SDILENE KANALY | 14 voice channels, narrow FM | ČTÚ general authorisation VO-R/16/05.2020-6, in force from 2020-07-01 | 1 W or 5 W e.r.p. as shown, no amplifier, no repeater |
 | PMR446 | 16 channels, 446.00625 + 12.5 kHz each | VO-R/3/6.2016-9 | not with this radio: PMR446 needs 0.5 W and a fixed antenna |
-| LPD433 | 69 channels, 433.075 + 25 kHz each | VO-R/10 (short-range devices), 10 mW | not with this radio |
 | LETECTVI | emergency, FIS, VOLMET, LKPR, LKTB, LKMT, LKKV, LKPD | ŘLP VFR Manual ENR 7 (edition 03 SEP 26) and eAIP | receive only |
 
 The firmware's own transmit limits still apply after tuning: by default it transmits only in the amateur bands.
