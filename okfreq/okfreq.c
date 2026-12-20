@@ -16,9 +16,10 @@
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.2"
+#define APP_VERSION "1.3"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
+#define APP_WARN    "Tuning does not make transmitting legal. Amateur bands need a licence."
 
 enum { F_NARROW = 1, F_RX = 2, F_1W = 4, F_5W = 8 };   /* narrow FM; listen only; the most a shared channel allows */
 
