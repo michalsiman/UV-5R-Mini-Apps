@@ -22,7 +22,7 @@
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.6"
+#define APP_VERSION "1.7"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 #define APP_WARN    "Tuning does not make transmitting legal. Amateur bands need a licence."
@@ -194,9 +194,11 @@ static const Group_t GROUPS[] = {
 	{ "SDILENE KANALY",   "SDILENE",  SHARED, COUNT(SHARED), "VO-R/16, UZKE FM" },
 	{ "PMR446",           "PMR446",   0,      16,            "S UV-5R JEN POSLECH" },
 	{ "LETECTVI",         "LETECTVI", AIR,    COUNT(AIR),    "JEN POSLECH" },
+	{ "O APLIKACI",       "INFO",     0,      0,             "HLASENI CHYB" },
 };
 #define NG ((int)COUNT(GROUPS))
 #define G_PMR 4
+#define G_INFO 6                            /* no rows: a text about the app */
 
 static int8_t  s_g;                         /* the open group, -1 the group list */
 static uint8_t s_sel, s_top, s_gsel, s_gtop;
@@ -409,6 +411,21 @@ static void draw(bool full)
 		UI_MenuDraw(&m, full);
 		return;
 	}
+	if (s_g == G_INFO) {
+		if (!full)
+			return;
+		Clear("O APLIKACI", APP_VERSION);
+		Print(0, "OK FREQS " APP_VERSION, COLOR_TEXT);
+		Print(1, "CESKE KMITOCTY", COLOR_DIM);
+		Print(3, "NASLI JSTE CHYBU NEBO", COLOR_TEXT);
+		Print(4, "SPATNY UDAJ? NAHLASTE", COLOR_TEXT);
+		Print(5, "TO JAKO ISSUE:", COLOR_TEXT);
+		Print(6, "GITHUB.COM/", COLOR_ACCENT);
+		Print(7, "MICHALSIMAN/", COLOR_ACCENT);
+		Print(8, "UV-5R-MINI-APPS", COLOR_ACCENT);
+		Print(9, "EXIT  ZPET", COLOR_DIM);
+		return;
+	}
 	if (s_g < 0) {
 		n = NG;
 		sel = s_gsel;
@@ -418,7 +435,10 @@ static void draw(bool full)
 			m.name[r] = GROUPS[top + r].name;
 			m.num[r] = (uint8_t)(top + r + 1);   /* the digit that opens it */
 		}
-		PutInt(s_value, GROUPS[sel].n);
+		if (sel == G_INFO)
+			put(s_value, APP_VERSION);
+		else
+			PutInt(s_value, GROUPS[sel].n);
 		m.value = s_value;
 		m.note = GROUPS[sel].note;
 	} else {
@@ -547,7 +567,8 @@ static void open_group(int g)
 	s_g = (int8_t)g;
 	s_sel = s_top = 0;
 	s_full = true;
-	apply(ent(g, 0));
+	if (g != G_INFO)
+		apply(ent(g, 0));
 }
 
 static AppsResult_t key(KEY_Code_t k)
@@ -581,6 +602,14 @@ static AppsResult_t key(KEY_Code_t k)
 		return APPS_STAY;
 	}
 	s_msg[0] = 0;
+	if (s_g == G_INFO) {                     /* the text: only EXIT */
+		if (k != KEY_ACT_EXIT)
+			return APPS_STAY;
+		s_g = -1;
+		s_full = true;
+		draw(false);
+		return APPS_STAY;
+	}
 	if (k == KEY_ACT_EXIT) {
 		if (s_typed >= 0)
 			s_typed = -1;
@@ -636,5 +665,5 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_FULL("OK FREQS", enter, key, tick, leave, false, true,
-	"UP/DN  VYBER\nMENU  OTEVRIT/ULOZIT\nPTT  VYSILAT ZDE\n1-6  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
+	"UP/DN  VYBER\nMENU  OTEVRIT/ULOZIT\nPTT  VYSILAT ZDE\n1-7  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
 	"VYBRANY RADEK HRAJE\nU PREVADECE POSUN\n I TON", busy);
