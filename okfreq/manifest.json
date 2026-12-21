@@ -1,13 +1,13 @@
 {
   "name": "OK FREQS",
   "title": "OK Frequencies",
-  "version": "1.3",
+  "version": "1.5",
   "author": "@michalsiman",
   "category": "Tools",
-  "description": "Czech frequencies in groups: amateur calling and simplex, the OK0 repeaters on 2 m and 70 cm, the shared channels of VO-R/16, PMR446, and air to listen to. MENU tunes the VFO; a repeater gets its shift and CTCSS tone.",
+  "description": "Czech frequencies in groups: amateur calling and simplex, the OK0 repeaters on 2 m and 70 cm, the shared channels of VO-R/16, PMR446, and air to listen to. The selected row is heard and PTT transmits there, a repeater with its shift and CTCSS tone; MENU puts it into the first empty memory or the VFO.",
   "system": "1.0.18",
   "source": "okfreq.c",
   "picture": "okfreq.png",
-  "news": "1.3: a shorter warning, now also shown on the card.",
+  "news": "1.5: the selected row is heard and PTT transmits there without leaving the app. MENU asks: into the first empty memory, or the VFO.",
   "warning": "Tuning does not make transmitting legal. Amateur bands need a licence."
 }
