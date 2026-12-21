@@ -231,14 +231,14 @@ static void volume(int dir)
 	if (s_menu->put(s_vol_id, v))
 		return;
 	if (s_menu->get(s_vol_id, &r)) {
-		char *o = Put(t, "HLASITOST ");
+		char *o = Put(t, "VOLUME ");
 		copy(o, r.value, (unsigned)(sizeof t - (unsigned)(o - t)));
 		note(t);
 	}
 }
 
 /* ---- the screens */
-static const char *const ROWS[] = { "KANALY OD", "KANALY DO", "HLASITOST", "ZMENIT PIN", "MENU RADIA", "ZAMKNOUT" };
+static const char *const ROWS[] = { "FIRST CH", "LAST CH", "VOLUME KEYS", "CHANGE PIN", "RADIO MENU", "LOCK" };
 #define NROWS 6
 
 static void draw_admin(void)
@@ -256,20 +256,20 @@ static void draw_admin(void)
 			} else
 				put3(v, (i == 0 ? s_rec.first : s_rec.last) + 1);
 		} else if (i == 2)
-			copy(v, s_rec.vol ? "ANO" : "NE", sizeof v);
+			copy(v, s_rec.vol ? "ON" : "OFF", sizeof v);
 		ST7735S_FillRect(0, (uint8_t)(y - 2), 128, 12, i == s_sel ? COLOR_BAR : COLOR_BG);
 		UI_PrintString(ROWS[i], 4, (uint8_t)y, c, i == s_sel ? COLOR_BAR : COLOR_BG, 1);
 		if (v[0])
 			UI_PrintString(v, (uint8_t)(124 - (int)len(v) * CHAR_W), (uint8_t)y, i == s_sel && s_num_n ? COLOR_WARN : COLOR_DIM,
 			               i == s_sel ? COLOR_BAR : COLOR_BG, 1);
 	}
-	UI_PrintString("EXIT ZAMKNE", 31, 110, COLOR_DIM, COLOR_BG, 1);
+	UI_PrintString("EXIT LOCKS", 34, 110, COLOR_DIM, COLOR_BG, 1);
 }
 
 static void draw_pin(void)
 {
 	char t[8];
-	const char *ask = s_st == ST_NEWPIN ? "NOVY PIN" : s_st == ST_AGAIN ? "PIN ZNOVU" : "PIN";
+	const char *ask = s_st == ST_NEWPIN ? "NEW PIN" : s_st == ST_AGAIN ? "PIN AGAIN" : "PIN";
 
 	for (int i = 0; i < 4; i++)
 		t[i] = i < s_in_n ? '*' : '_';
@@ -277,13 +277,13 @@ static void draw_pin(void)
 	line(ask, 30, 2, COLOR_TEXT, SLOT_SMALL);
 	if (s_wait_ms) {
 		static char w[12];
-		char *o = Put(w, "CEKEJ ");
+		char *o = Put(w, "WAIT ");
 		o = APPS_PutInt(o, (int)((s_wait_ms + 999u) / 1000u));
 		Put(o, " S");
 		line(w, 60, 2, COLOR_WARN, SLOT_NAME);
 	} else
 		line(t, 56, 4, COLOR_ACCENT, SLOT_NAME);
-	line(s_st == ST_PIN ? "EXIT ZPET" : s_st == ST_NEWPIN ? "4 CISLICE" : "", 104, 1, COLOR_DIM, SLOT_NOTE);
+	line(s_st == ST_PIN ? "EXIT BACK" : s_st == ST_NEWPIN ? "4 DIGITS" : "", 104, 1, COLOR_DIM, SLOT_NOTE);
 }
 
 /* the main screen: what to show now; true: it changed */
@@ -293,14 +293,14 @@ static bool look(void)
 	int ch = APP_Channel();
 
 	if (s_none) {
-		copy(big, "PRAZDNO", sizeof big);
-		copy(small, "ZADNY KANAL", sizeof small);
+		copy(big, "EMPTY", sizeof big);
+		copy(small, "NO CHANNEL", sizeof small);
 	} else if (ch >= 0) {
 		const char *name = APP_ChannelName();
 		char *o;
 
 		put3(num, ch + 1);
-		o = Put(small, "KANAL ");
+		o = Put(small, "CH ");
 		Put(o, num);
 		if (name && name[0] && name[0] != ' ')
 			copy(big, name, sizeof big);
@@ -552,7 +552,7 @@ static AppsResult_t tick(bool full)
 		s_draw = true;
 	if (state != s_state) {
 		s_state = state;
-		line(state == 2 ? "VYSILANI" : state == 1 ? "PRIJEM" : "", 98, 2, state == 2 ? COLOR_WARN : COLOR_RX, SLOT_STATE);
+		line(state == 2 ? "SENDING" : state == 1 ? "RECEIVING" : "", 98, 2, state == 2 ? COLOR_WARN : COLOR_RX, SLOT_STATE);
 	}
 	return APPS_STAY;
 }
@@ -560,5 +560,5 @@ static AppsResult_t tick(bool full)
 static bool own_rx(void) { return true; }          /* dual watch waits, and a call does not cover it */
 
 USER_APP_FULL("LOCKEE", enter, key, tick, leave, false, true,
-              "UP/DN  KANAL\nPTT  VYSILANI\nF+UP/DN  HLASITOST\nMENU  PIN SPRAVCE\n\nNASTAVENI:\nUP/DN  RADEK\n0-9  CISLO KANALU\nMENU  ZMENIT\nEXIT  ZAMKNOUT",
+              "UP/DN  CHANNEL\nPTT  TRANSMIT\nF+UP/DN  VOLUME\nMENU  OWNER PIN\n\nSETTINGS:\nUP/DN  ROW\n0-9  CHANNEL NUMBER\nMENU  CHANGE\nEXIT  LOCK",
               own_rx);
