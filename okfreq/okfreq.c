@@ -22,12 +22,14 @@
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.5"
+#define APP_VERSION "1.6"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 #define APP_WARN    "Tuning does not make transmitting legal. Amateur bands need a licence."
 
-enum { F_NARROW = 1, F_RX = 2, F_1W = 4, F_5W = 8 };   /* narrow FM; listen only; the most a shared channel allows */
+enum { F_NARROW = 1, F_RX = 2, F_1W = 4, F_5W = 8, F_TSQL = 16 };
+/* narrow FM; listen only; the most a shared channel allows; the repeater sends the tone too, so it is the receive
+ * tone as well */
 
 typedef struct {
 	uint32_t f;                             /* receive, 10 Hz */
@@ -62,7 +64,7 @@ static const Ent_t RPT2[] = {
 	{ 14576250u, -600, 885, 0, "OK0AC DRAHLIN" },
 	{ 14576250u, -600, 1365, 0, "OK0ACC OBECNICE" },
 	{ 14560000u, -600, 0, 0, "OK0AD OSTRAVA-PORUB" },
-	{ 14561250u, -600, 0, 0, "OK0AE KRKAVEC" },
+	{ 14561250u, -600, 770, F_TSQL, "OK0AE KRKAVEC" },   /* 77.0 RX and TX: the author, 2026-12-21 */
 	{ 14573750u, -600, 0, 0, "OK0AH UHERSKY BROD" },
 	{ 14572500u, -600, 0, 0, "OK0B JABLONEC N.N." },
 	{ 14570000u, -600, 1365, 0, "OK0C CERNA HORA" },
@@ -238,7 +240,7 @@ static const Ent_t *ent(int g, int i)
 	return GROUPS[g].list ? &GROUPS[g].list[i] : gen(g, i);
 }
 
-/* "-600K  T88.5", "-7.6M", "NFM MAX 5 W", "JEN POSLECH" */
+/* "-600K  T88.5", "-600K  T77.0 RX+TX", "-7.6M", "NFM MAX 5 W", "JEN POSLECH" */
 static void note_of(char *b, const Ent_t *e)
 {
 	char *o = b;
@@ -278,6 +280,8 @@ static void note_of(char *b, const Ent_t *e)
 		*o++ = '.';
 		o = PutInt(o, e->tone % 10);
 		*o = 0;
+		if (e->fl & F_TSQL)
+			put(o, " RX+TX");            /* "-600K  T77.0 RX+TX" */
 	}
 }
 
@@ -340,6 +344,7 @@ static void save_row(const Ent_t *e)
 	c.rx = e->f;
 	c.tx = e->fl & F_RX ? 0 : e->off ? (uint32_t)((int32_t)e->f + (int32_t)e->off * 100) : e->f;
 	c.tx_tone = e->off ? e->tone : 0;
+	c.rx_tone = e->fl & F_TSQL ? e->tone : 0;
 	c.low_power = (e->fl & F_1W) != 0;
 	c.narrow = (e->fl & F_NARROW) != 0;
 	c.scan = true;
@@ -479,7 +484,7 @@ static void apply(const Ent_t *e)
 	gVfo.rx_only = (e->fl & F_RX) != 0;
 	gVfo.mod = MOD_AUTO;
 	gVfo.narrow = (e->fl & F_NARROW) != 0;
-	gVfo.rx_tone = 0;                       /* hear everything on the output */
+	gVfo.rx_tone = e->fl & F_TSQL ? e->tone : 0;   /* else hear everything on the output */
 	gVfo.tx_tone = e->off ? e->tone : 0;
 	gVfo.wfm = false;
 	gVfo.ptt_id = 0;
@@ -519,7 +524,7 @@ static AppsResult_t tune(const Ent_t *e)
 	gVfo.rx_only = false;
 	gVfo.mod = MOD_AUTO;
 	gVfo.narrow = (e->fl & F_NARROW) != 0;
-	gVfo.rx_tone = 0;                       /* hear everything on the output */
+	gVfo.rx_tone = e->fl & F_TSQL ? e->tone : 0;   /* else hear everything on the output */
 	gVfo.tx_tone = e->tone;
 	RADIO_Apply();
 	return APPS_EXIT;
