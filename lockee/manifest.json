@@ -1,0 +1,13 @@
+{
+  "name": "LOCKEE",
+  "title": "Lockee",
+  "version": "1.0",
+  "author": "@michalsiman",
+  "category": "Tools",
+  "description": "A radio locked to a range of channels, for children, a company or an event: UP/DOWN steps through the channels, PTT transmits, F+UP/DOWN the volume. No VFO, no A/B, no dual watch, no menu. The owner's PIN (MENU) opens the settings: the first and the last channel, the volume keys, a new PIN and the radio's menu. Set it as HOME APP so it opens at power-on.",
+  "system": "1.0.26",
+  "source": "lockee.c",
+  "picture": "lockee.png",
+  "news": "1.0: first version.",
+  "warning": "Guards against fingers only: EXIT held at power-on starts the normal screen. Keep the PIN."
+}
