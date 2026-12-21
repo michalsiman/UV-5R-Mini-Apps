@@ -9,14 +9,18 @@
  * Tuning changes nothing about where transmitting is allowed: the radio's TX limits still apply, and each group's note
  * says who may transmit there. Data: see DATA.md beside this file.
  *
- * Keys: UP / DOWN choose, MENU opens a group or tunes, two digits go to that row of a group, EXIT back. */
+ * While a group is open, the selected side is on the selected row (apply): it is heard, and PTT transmits there
+ * without leaving the app, a repeater with its shift and tone. Leaving puts the side back as it was.
+ *
+ * Keys: UP / DOWN choose, MENU opens a group or tunes, two digits go to that row of a group, PTT transmits on the
+ * row, EXIT back. */
 #include "app/userapp.h"
 #include "app/keys.h"
 #include "radio/radio.h"
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.3"
+#define APP_VERSION "1.4"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 #define APP_WARN    "Tuning does not make transmitting legal. Amateur bands need a licence."
@@ -196,6 +200,8 @@ static int8_t  s_typed;                     /* the first of two digits, or -1 */
 static bool    s_full;                      /* the rows changed: draw them all */
 static Ent_t   s_gen;                       /* PMR446 rows are made here */
 static char    s_rows[UI_MENU_ROWS][20], s_value[16], s_note[22];
+static Vfo_t   s_saved;                     /* the side as it was before the app tuned it */
+static bool    s_own;                       /* the side is on the selected row: s_saved holds what goes back */
 
 static char *put(char *o, const char *s)
 {
@@ -343,6 +349,51 @@ static void go(uint8_t *sel, uint8_t *top, int i)
 	*top = t;
 }
 
+/* The selected side on row e while the app is open, as NEAR RPTRS does it: heard at once, and PTT transmits there
+ * (ptt_stays), a repeater with its shift and tone. Nothing is saved meanwhile (APP_HoldSaves); release() puts the
+ * side back. A listen-only row is rx_only, so PTT is refused there. */
+static void apply(const Ent_t *e)
+{
+	uint8_t vol = gVfo.volume;
+
+	if (!s_own) {
+		APP_OwnSide();                      /* off the other side, if dual watch was there */
+		s_saved = gVfo;
+		APP_HoldSaves(true);
+		s_own = true;
+	}
+	gVfo = s_saved;
+	gVfo.volume = vol;
+	gVfo.freq = e->f;
+	gVfo.tx_freq = e->off ? (uint32_t)((int32_t)e->f + (int32_t)e->off * 100) : 0;
+	gVfo.rx_only = (e->fl & F_RX) != 0;
+	gVfo.mod = MOD_AUTO;
+	gVfo.narrow = (e->fl & F_NARROW) != 0;
+	gVfo.rx_tone = 0;                       /* hear everything on the output */
+	gVfo.tx_tone = e->off ? e->tone : 0;
+	gVfo.wfm = false;
+	gVfo.ptt_id = 0;
+	RADIO_Apply();
+}
+
+static void release(void)
+{
+	uint8_t vol;
+
+	if (!s_own)
+		return;
+	if (RADIO_State() == RADIO_TX)
+		RADIO_EndTx();
+	vol = gVfo.volume;
+	gVfo = s_saved;
+	gVfo.volume = vol;
+	RADIO_Apply();
+	APP_HoldSaves(false);
+	s_own = false;
+}
+
+static bool busy(void) { return s_own; }    /* dual watch waits while the side is on a row */
+
 static AppsResult_t tune(const Ent_t *e)
 {
 	if (!e->off) {
@@ -368,32 +419,42 @@ static void enter(void)
 {
 	s_g = -1;
 	s_typed = -1;
+	s_own = false;
 }
 
-static void leave(void) {}
+static void leave(void) { release(); }
+
+static void open_group(int g)
+{
+	s_gsel = (uint8_t)g;
+	s_g = (int8_t)g;
+	s_sel = s_top = 0;
+	s_full = true;
+	apply(ent(g, 0));
+}
 
 static AppsResult_t key(KEY_Code_t k)
 {
 	int d = KEY_Digit(k);
 	int n = s_g < 0 ? NG : GROUPS[s_g].n;
 	uint8_t *sel = s_g < 0 ? &s_gsel : &s_sel, *top = s_g < 0 ? &s_gtop : &s_top;
+	uint8_t was = *sel;
 
+	if (RADIO_State() == RADIO_TX)          /* the row stays where it transmits */
+		return APPS_STAY;
 	if (k == KEY_ACT_EXIT) {
 		if (s_typed >= 0)
 			s_typed = -1;
 		else if (s_g >= 0) {
+			release();
 			s_g = -1;
 			s_full = true;
 		} else
 			return APPS_EXIT;
 	} else if (d >= 0) {
 		if (s_g < 0) {                      /* one digit opens a group */
-			if (d >= 1 && d <= NG) {
-				s_gsel = (uint8_t)(d - 1);
-				s_g = (int8_t)s_gsel;
-				s_sel = s_top = 0;
-				s_full = true;
-			}
+			if (d >= 1 && d <= NG)
+				open_group(d - 1);
 		} else if (s_typed < 0 && n >= 10)
 			s_typed = (int8_t)d;
 		else {
@@ -407,13 +468,15 @@ static AppsResult_t key(KEY_Code_t k)
 		go(sel, top, k == KEY_ACT_UP ? (*sel ? *sel - 1 : n - 1) : (*sel + 1 < n ? *sel + 1 : 0));
 	} else if (k == KEY_ACT_MENU) {
 		s_typed = -1;
-		if (s_g >= 0)
+		if (s_g >= 0) {
+			release();                      /* tune() starts from the side as it was */
 			return tune(ent(s_g, s_sel));
-		s_g = (int8_t)s_gsel;
-		s_sel = s_top = 0;
-		s_full = true;
+		}
+		open_group(s_gsel);
 	} else
 		return APPS_STAY;
+	if (s_g >= 0 && sel == &s_sel && *sel != was)
+		apply(ent(s_g, *sel));
 	draw(false);
 	return APPS_STAY;
 }
@@ -425,6 +488,6 @@ static AppsResult_t tick(bool full)
 	return APPS_STAY;
 }
 
-USER_APP_FULL("OK FREQS", enter, key, tick, leave, false, false,
-	"UP/DN  VYBER\nMENU  OTEVRIT/NALADIT\n1-6  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
-	"U PREVADECE NASTAVI\n POSUN I TON", 0);
+USER_APP_FULL("OK FREQS", enter, key, tick, leave, false, true,
+	"UP/DN  VYBER\nMENU  OTEVRIT/NALADIT\nPTT  VYSILAT ZDE\n1-6  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
+	"VYBRANY RADEK HRAJE\nU PREVADECE POSUN\n I TON", busy);
