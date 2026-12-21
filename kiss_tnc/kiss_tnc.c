@@ -48,7 +48,7 @@
 #include "bt/bt.h"
 #include "app/monitor.h"
 
-#define APP_VERSION "0.9"
+#define APP_VERSION "1.0"
 #define APP_SYSTEM  "1.0.22"
 #define APP_WARN    "Experimental, not tried on a radio yet. Receive is the BK4819's own FSK modem, not checked against Bell 202 on air."
 
@@ -173,11 +173,23 @@ static const SerialFeature_t *s_ser;
 static bool     s_open, s_claimed, s_bt, s_redraw, s_keyed;
 static uint8_t  s_head, s_count;         /* the queue: oldest slot, how many */
 static uint8_t  s_rxmode, s_check, s_ready;
-static uint8_t  s_prof, s_gain = 3u;        /* receive profile: 0 A (1200/1800), 1 B (1200/2400), 2 ALT; FSK RX gain 0-3 */
+/* receive profiles: 2X the chip samples at 2400 and the app finds the bits (as @jpontius's TNC BLE 0.6), A and B its
+ * 1200 bit clock with the 1200/1800 or 1200/2400 demodulator, ALT 1200/2400 with a 32-bit sync */
+#define P_2X  0u
+#define P_A   1u
+#define P_B   2u
+#define P_ALT 3u
+#define NPROF 4u
+#define X2_CLOCK 24778u                  /* REG_72: a 2400 Hz bit clock, two samples a line bit */
+#define X2_SYNC  0xFFFCu                 /* two flags at two samples a bit */
+#define X2_WIN_MS 5000u                  /* a ~2 kB window older than this restarts in a quiet moment */
+static uint8_t  s_prof, s_gain = 3u;     /* receive profile, FSK RX gain 0-3 */
+static uint8_t  s_ph;                    /* 2X: which of the two sample streams the next sample is */
+static uint32_t s_flagms, s_quietms, s_winms;   /* 2X: the last flag pair, the last carrier, the window's start */
 static uint16_t s_csync;                  /* sync words found while a carrier was there */
-static const char *const PROF[3] = { "1K2 A", "1K2 B", "1K2 ALT" };
-/* 4: AUTO tries the 12 profile x gain pairs in turn, AUTO_MS each; 6 shows what each got (packets with a carrier) */
-#define NCOMBO   12u
+static const char *const PROF[NPROF] = { "1K2 2X", "1K2 A", "1K2 B", "1K2 ALT" };
+/* 4: AUTO tries the 16 profile x gain pairs in turn, AUTO_MS each; 6 shows what each got (packets with a carrier) */
+#define NCOMBO   16u
 #define AUTO_MS  60000u
 typedef struct { uint16_t n, flsum, flmax, rx; } Combo_t;
 static Combo_t  s_cst[NCOMBO];
@@ -251,7 +263,7 @@ static void conf_flush(void)
 	s_save_ms = gAppsUptimeMs;
 	if (!s_dirty)
 		return;
-	s_fc.rxmode = s_prof == 2u ? 1u : s_prof == 1u ? 2u : 0u;
+	s_fc.rxmode = s_prof == P_ALT ? 1u : s_prof == P_B ? 2u : s_prof == P_A ? 3u : 0u;   /* 0 was A before 1.0 */
 	s_fc.pad[0] = (uint8_t)(s_gain ^ 3u);
 	s_fc.check = s_check;
 	s_fc.ready = s_ready;
@@ -545,8 +557,8 @@ static void conf_load(void)
 		s_fc.check = c[1];
 		s_fc.ready = c[2];
 	}
-	s_prof = s_fc.rxmode == 1u ? 2u : s_fc.rxmode == 2u ? 1u : 0u;
-	s_rxmode = s_prof == 2u;
+	s_prof = s_fc.rxmode == 1u ? P_ALT : s_fc.rxmode == 2u ? P_B : s_fc.rxmode == 3u ? P_A : P_2X;
+	s_rxmode = s_prof == P_ALT;
 	s_gain = (uint8_t)((s_fc.pad[0] ^ 3u) & 3u);
 	s_check = s_fc.check ? 1u : 0u;
 	s_ready = s_fc.ready ? 1u : 0u;
@@ -794,6 +806,8 @@ static void rx_arm(void)
 	chip_fix();                          /* RADIO_Apply may have written the init value back */
 	if (s_rxmode)
 		FSKRX_SetSync(s_inv ? 0x0101u : 0xFEFEu, s_inv ? 0x0101u : 0xFEFEu);
+	else if (s_prof == P_2X)
+		FSKRX_SetSync(X2_SYNC, X2_SYNC);
 	else
 		FSKRX_SetSync(0, 0);
 	FSKRX_Start(s_rxmode);               /* the chip armed as the system's APRS receiver arms it */
@@ -801,8 +815,15 @@ static void rx_arm(void)
 		/* REG_58: bits 12-10 RX mode (7 FFSK 1200/1800, 4 FFSK 1200/2400), 9-8 RX gain, 3-1 RX bandwidth */
 		uint16_t r = BK4819_ReadRegister(BK4819_REG_58);
 		uint16_t n = (uint16_t)((r & ~(3u << 8)) | (uint16_t)s_gain << 8);
-		if (s_prof == 1u)
+		if (s_prof == P_B)
 			n = (uint16_t)((n & ~(7u << 10) & ~(7u << 1)) | 4u << 10 | 3u << 1);
+		if (s_prof == P_2X) {
+			/* 2X: a 2400 bit clock (two samples a bit; at 1200 the free-running clock lands anywhere in a bit)
+			 * and the longest window (REG_5D bits 7-5: about 2 kB, 6.8 s) */
+			BK4819_WriteRegister(BK4819_REG_72, X2_CLOCK);
+			BK4819_WriteRegister(BK4819_REG_5D, (uint16_t)(BK4819_ReadRegister(BK4819_REG_5D) | 0x00E0u));
+			r = (uint16_t)~n;            /* restart the FIFO below */
+		}
 		if (n != r) {
 			uint16_t r59 = s_rxmode ? (uint16_t)(1u << 3) : 0u;
 			BK4819_WriteRegister(BK4819_REG_58, n);
@@ -815,6 +836,7 @@ static void rx_arm(void)
 	s_in_packet = false;
 	s_words = 0;
 	s_rx_t = gAppsUptimeMs;
+	s_ph = 0;
 }
 
 static void rx_stop(void)
@@ -844,6 +866,8 @@ static unsigned hdlc_bit(Hdlc_t *r, bool level, bool direct)
 		unsigned got = 0;
 		if (r->flags < 0xFFFFu)
 			r->flags++;
+		if (r->in && !r->n && r->bits == 7u)
+			s_flagms = gAppsUptimeMs;    /* flag after flag: a preamble or a frame's end */
 		if (r->in && r->n >= FRAME_MIN + 2u && r->bits == 7u
 		    && fcs(r->buf, r->n - 2u) == (uint16_t)(r->buf[r->n - 2u] | r->buf[r->n - 1u] << 8))
 			got = r->n - 2u;
@@ -907,17 +931,21 @@ static void rx_frame(const uint8_t *f, unsigned n)
 	s_redraw = true;
 }
 
+static void rx_level(unsigned k, bool level, bool direct)
+{
+	unsigned got = hdlc_bit(&W->rx[k], level, direct);
+
+	if (got) {
+		for (unsigned j = 0; j < got; j++)
+			W->rx_out[j] = W->rx[k].buf[j];
+		rx_frame(W->rx_out, got);
+	}
+}
+
 static void rx_byte(unsigned k, uint8_t b)
 {
-	for (int i = 0; i < 8; i++) {
-		int bit = (k & 1u) ? (b >> i & 1) : (b >> (7 - i) & 1);
-		unsigned got = hdlc_bit(&W->rx[k], bit != 0, (k & 4u) != 0);
-		if (got) {
-			for (unsigned j = 0; j < got; j++)
-				W->rx_out[j] = W->rx[k].buf[j];
-			rx_frame(W->rx_out, got);
-		}
-	}
+	for (int i = 0; i < 8; i++)
+		rx_level(k, ((k & 1u) ? (b >> i & 1) : (b >> (7 - i) & 1)) != 0, (k & 4u) != 0);
 }
 
 static void rx_word(uint16_t w)
@@ -927,6 +955,15 @@ static void rx_word(uint16_t w)
 	if (s_words < RAW_WORDS)
 		W->raw[s_words] = w;
 	s_words++;
+	if (s_prof == P_2X) {                /* low byte first, its high bit first; the samples take turns: two streams */
+		uint8_t b2[2] = { lo, hi };
+		for (unsigned i = 0; i < 2u; i++)
+			for (int k = 7; k >= 0; k--) {
+				rx_level(s_ph, (b2[i] >> k & 1u) != 0, false);
+				s_ph ^= 1u;
+			}
+		return;
+	}
 	for (unsigned k = 0; k < NRX; k++) { /* k bit 2: bits as they are; bit 1: low byte first; bit 0: low bit first */
 		rx_byte(k, (k & 2u) ? lo : hi);
 		rx_byte(k, (k & 2u) ? hi : lo);
@@ -965,10 +1002,13 @@ static void rx_poll(void)
 
 	if (!s_rx_on)
 		return;
-	if ((BK4819_ReadRegister(BK4819_REG_3F) & BK4819_INT_FSK_RX) != BK4819_INT_FSK_RX || !(BK4819_ReadRegister(BK4819_REG_58) & 1u)) {
+	if ((BK4819_ReadRegister(BK4819_REG_3F) & BK4819_INT_FSK_RX) != BK4819_INT_FSK_RX || !(BK4819_ReadRegister(BK4819_REG_58) & 1u)
+	    || (s_prof == P_2X && BK4819_ReadRegister(BK4819_REG_72) != X2_CLOCK)) {
 		rx_arm();                        /* the system took the chip back (RADIO_Apply, the DTMF decoder) */
 		return;
 	}
+	if (RADIO_Carrier())
+		s_quietms = gAppsUptimeMs;
 	f = BK4819_TakeFlags(BK4819_INT_FSK_RX);
 	if (f & BK4819_INT_FSK_SYNC) {
 		s_syncs++;
@@ -978,7 +1018,8 @@ static void rx_poll(void)
 		s_redraw = true;
 		s_in_packet = true;
 		s_words = 0;
-		s_rx_t = gAppsUptimeMs;
+		s_rx_t = s_winms = gAppsUptimeMs;
+		s_ph = 0;
 		for (unsigned k = 0; k < NRX; k++)
 			hdlc_init(&W->rx[k]);
 	}
@@ -996,6 +1037,10 @@ static void rx_poll(void)
 		for (unsigned i = 0; i < 8u; i++)
 			rx_word(BK4819_ReadRegister(BK4819_REG_5F));
 		rx_end();
+		rx_arm();
+	} else if (s_prof == P_2X && s_in_packet && gAppsUptimeMs - s_winms >= X2_WIN_MS
+	           && gAppsUptimeMs - s_quietms >= 300u && gAppsUptimeMs - s_flagms >= 1000u) {
+		rx_end();                        /* 2X: the sync was most likely noise; start a new window while it is quiet */
 		rx_arm();
 	} else if (!s_in_packet && s_rxmode && gAppsUptimeMs - s_rx_t > RX_FLIP_MS) {
 		s_inv = !s_inv;                  /* 1200/2400: the two sync words take turns */
@@ -1038,6 +1083,7 @@ static void afsk_bit(Afsk_t *a, unsigned bit)
 	if (!bit)
 		a->lv = !a->lv;                  /* NRZI: a 0 changes the tone */
 	BK4819_WriteRegister(BK4819_REG_71, a->lv ? a->mark : a->space);
+	BK4819_WriteRegister(BK4819_REG_72, 0);   /* tone 2 kept silent, as TNC BLE does */
 	a->k++;
 	while (SYSTEM_Raw() - a->t0 < a->k * (a->tps / 8u) / 150u)   /* k / 1200 s */
 		;
@@ -1302,9 +1348,11 @@ static void draw_stat(bool full)
 
 	if (full)
 		Clear("RX TEST", "");
-	o = put(b, s_statview == 1u ? "P1/2 " : "P2/2 ");
+	o = put(b, "P");
+	o = num(o, s_statview);
+	o = put(o, "/3 ");
 	o = put(o, s_auto ? "AUTO " : "STOP ");
-	*o++ = "ABL"[s_prof];
+	*o++ = "XABL"[s_prof];
 	*o++ = (char)('0' + s_gain);
 	if (s_auto) {
 		*o++ = ' ';
@@ -1317,8 +1365,12 @@ static void draw_stat(bool full)
 	for (unsigned r = 0; r < 6u; r++) {
 		unsigned i = first + r;
 		const Combo_t *c = &s_cst[i];
+		if (i >= NCOMBO) {
+			Print(2u + r, "                    ", COLOR_DIM);
+			continue;
+		}
 		o = b;
-		*o++ = "ABL"[i / 4u];
+		*o++ = "XABL"[i / 4u];
 		*o++ = (char)('0' + i % 4u);
 		*o++ = i == s_prof * 4u + s_gain ? '<' : ' ';
 		for (unsigned k = 0; k < 4u; k++) {
@@ -1334,7 +1386,7 @@ static void draw_stat(bool full)
 		Print(2u + r, b, i == s_prof * 4u + s_gain ? COLOR_TEXT : COLOR_DIM);
 	}
 	Print(8, "4 AUTO  0 CLEAR", COLOR_DIM);
-	Print(9, "L = ALT  FL ~8 NOISE", COLOR_DIM);
+	Print(9, "X 2X  L ALT  FL~8 NOISE", COLOR_DIM);
 }
 
 static void draw(bool full)
@@ -1518,7 +1570,7 @@ static AppsResult_t key(KEY_Code_t k)
 	}
 	if (s_statview) {
 		if (k == KEY_UP || k == KEY_DOWN)
-			s_statview = (uint8_t)(3u - s_statview);
+			s_statview = (uint8_t)(k == KEY_DOWN ? s_statview % 3u + 1u : (s_statview + 1u) % 3u + 1u);
 		else if (k == KEY_EXIT || k == KEY_6)
 			s_statview = 0;
 		else if (k == KEY_4) {
@@ -1574,8 +1626,8 @@ static AppsResult_t key(KEY_Code_t k)
 	case KEY_EXIT:
 		return APPS_EXIT;
 	case KEY_STAR:
-		s_prof = (uint8_t)((s_prof + 1u) % 3u);
-		s_rxmode = s_prof == 2u;
+		s_prof = (uint8_t)((s_prof + 1u) % NPROF);
+		s_rxmode = s_prof == P_ALT;
 		s_inv = false;
 		if (s_open && !s_keyed)
 			rx_arm();
@@ -1655,7 +1707,7 @@ static AppsResult_t tick(bool full)
 			unsigned i = (s_prof * 4u + s_gain + 1u) % NCOMBO;
 			s_prof = (uint8_t)(i / 4u);
 			s_gain = (uint8_t)(i % 4u);
-			s_rxmode = s_prof == 2u;
+			s_rxmode = s_prof == P_ALT;
 			s_inv = false;
 			s_auto_t = gAppsUptimeMs;
 			rx_arm();
@@ -1667,7 +1719,8 @@ static AppsResult_t tick(bool full)
 		conf_flush();
 	if (s_statview && s_auto)
 		s_redraw = true;            /* the seconds left */
-	if (full || s_clear || (s_redraw && gAppsUptimeMs - s_draw_ms >= 200u)) {
+	if (full || s_clear || (s_redraw && gAppsUptimeMs - s_draw_ms >= 200u
+	                        && !(s_prof == P_2X && gAppsUptimeMs - s_flagms < 1500u))) {   /* 2X: no redraw while a packet comes in (the FIFO fills every 27 ms) */
 		draw(full || s_clear);
 		s_redraw = s_clear = false;
 		s_draw_ms = gAppsUptimeMs;
@@ -1676,4 +1729,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("KISS TNC", enter, key, tick, leave,
-            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* RX A / B / ALT\n2 RX GAIN 0-3\n4 AUTO RX TEST\n6 RX TEST TABLE\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");
+            "KISS OVER CABLE 115200\nOR BLUETOOTH LE\nMENU FREQUENCY LIST\n9 RAW RX DATA\n* RX 2X / A / B / ALT\n2 RX GAIN 0-3\n4 AUTO RX TEST\n6 RX TEST TABLE\n1 AX25 CHECK\n3 READY ON/OFF\n5 PAIRING\n0 COUNTERS\nEXIT BACK");

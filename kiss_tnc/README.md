@@ -30,8 +30,8 @@ BK4819: AFSK 1200/2200 Hz out (tone generator), FSK modem in, our own HDLC recei
 | Key | What it does (kept across power-off) |
 |---|---|
 | `MENU` | frequency list: `RADIO AS SET`, 144.800 APRS EU, 144.390 APRS US, 145.825 ISS, and `OWN1`–`OWN3`. UP/DOWN pick, MENU sets; on an OWN line type six digits (`433625` = 433.625 MHz). `*` bandwidth (radio / 12.5 / 25 kHz), `=` power (radio / HIGH / LOW; `#` is the system's F key, F ▲ also works). The choice is applied each time the app opens; on EXIT the radio is back as it was |
-| `*` | receive profile: `1K2 A` (default: the chip's FFSK 1200/1800 demodulator set up as TA1JS's UV-K5 firmware receives APRS), `1K2 B` (the 1200/2400 demodulator with the same framing), `1K2 ALT` (1200/2400 with a 32-bit sync). Bell 202's 2200 Hz is between the chip's tones; transmit is always Bell 202 |
-| `4` / `6` | receive test: `4` AUTO tries the 12 profile x gain pairs, a minute each; `6` shows a table per pair of the packets heard with a carrier (`PKT`), the average and most HDLC flags in them (`AVG`, `MAX`: about 8 is noise) and good frames (`RX`). In the table: UP/DOWN pages, `4` AUTO on/off, `0` clears |
+| `*` | receive profile: `1K2 2X` (default: the chip only samples the line at 2400, two samples a bit, in ~2 kB windows synced on `0xFFFC`, and the app decodes both sample streams, as @jpontius's TNC BLE 0.6 does), `1K2 A` (the chip's FFSK 1200/1800 demodulator set up as TA1JS's UV-K5 firmware receives APRS), `1K2 B` (the 1200/2400 demodulator with the same framing), `1K2 ALT` (1200/2400 with a 32-bit sync). Bell 202's 2200 Hz is between the chip's tones; transmit is always Bell 202 |
+| `4` / `6` | receive test: `4` AUTO tries the 16 profile x gain pairs, a minute each; `6` shows a table per pair of the packets heard with a carrier (`PKT`), the average and most HDLC flags in them (`AVG`, `MAX`: about 8 is noise) and good frames (`RX`). In the table: UP/DOWN pages, `4` AUTO on/off, `0` clears |
 | `2` | FSK RX gain `G0`–`G3` (REG_58 bits 9-8, default 3) |
 | `1` | AX.25 check on/off: on (default), frames that are not AX.25 are not sent; off for non-AX.25 KISS users |
 | `3` | Reticulum READY (KISS 0x0F) flow control on/off (default off) |
@@ -43,7 +43,7 @@ Receive diagnostics: `SYNC n/c` counts the packets the chip's modem synced on, `
 
 The screen shows the frequency, bandwidth (`N`/`W`), power (`HIGH`/`LOW`) and `HOST` once the host has retuned, the links (`CABLE OPEN`, `BT LINK`), the KISS parameters the host sent,
 the state (`IDLE`, `WAITING` for the channel, `SENDING`, `HEARING`), the queue, counters (`RX`, `TX`, `IN` from the
-host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX profile and gain (`1K2 A G3`), and why a transmission was refused (`NO TX PATH HERE`, the TX
+host, `DROP`, `BAD FCS`, `DENY`), the last station heard, the RX profile and gain (`1K2 2X G3`), and why a transmission was refused (`NO TX PATH HERE`, the TX
 lock, …).
 
 ### KISS
@@ -182,12 +182,14 @@ can: some expect another BLE KISS service.
 
 ## Limits
 
-* **Receive has not been tried on the air.** The radio's audio does not reach the processor, so the BK4819's own FSK
-  modem finds the bits: `1K2` is its FFSK mode with the second tone moved to Bell 202's 2200 Hz, `1K2 ALT` its 1200/2400 Hz mode, with the register
-  values TA1JS's UV-K5 firmware receives APRS with. This is the main open risk. A radio with the
+* **Receive (2X) is not tried on the air in this app yet.** The radio's audio does not reach the processor, so the
+  BK4819's FSK modem is used as a sampler: its bit clock at 2400 (`REG_72` 24778), two samples a line bit, ~2 kB
+  windows (`REG_5D` bits 7-5), sync `0xFFFC`; the app undoes NRZI and finds HDLC frames in both sample streams. At the
+  chip's 1200 clock (profiles A, B, ALT) the free-running clock samples anywhere in a bit, and raw dumps from a 0x4829
+  radio were noise. The 2X way is @jpontius's (TNC BLE 0.6, 9 of 10 test frames on an NRFB radio). A radio with the
   [receive-audio wire](https://github.com/MegaTheLEGEND/Open-UV5R-Mini/blob/main/docs/RX-WIRE.md) could later use the
   firmware's software Bell 202 demodulator (`src/radio/afsk.c`) instead.
-* **The modem reads 250 bytes after each sync word**, then waits for the next one. That is enough for a frame of about
+* **In profiles A, B and ALT the modem reads 250 bytes after each sync word**, then waits for the next one. That is enough for a frame of about
   200 bytes of information. A frame that crosses that window in a long burst from the other station is lost and repeated
   by AX.25. Hence PACLEN ≤ 128–200 and MAXFRAME 1–2, on both ends if you can.
 * **Transmitting blocks the processor** (as the APRS app does). During a burst (at most 8 frames or 8 s) the cable is

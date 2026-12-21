@@ -21,7 +21,7 @@ z FSK FIFO, ACKMODE, CSMA, ladění přes KISS). Největší otevřená otázka 
 třeba `433625` = 433,625 MHz. V seznamu `*` přepíná šířku pásma (rádio / 12,5 / 25 kHz) a `=` výkon (rádio / HIGH / LOW). Klávesu `#` si firmware bere jako F.
 Volba se pamatuje a použije při každém otevření aplikace. Po EXIT je rádio zpět, jak bylo.
 
-Klávesy: `*` přijímací profil `1K2 A` (výchozí, demodulátor 1200/1800 Hz jako TA1JS) → `1K2 B` (demodulátor 1200/2400 Hz, jinak stejně) → `1K2 ALT`, `2` zesílení FSK přijímače `G0`–`G3` (výchozí G3), `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
+Klávesy: `*` přijímací profil `1K2 2X` (výchozí: čip jen vzorkuje dvojnásobnou rychlostí 2400 a bity hledá aplikace, převzato z TNC BLE 0.6 od @jpontius) → `1K2 A` (demodulátor 1200/1800 Hz jako TA1JS) → `1K2 B` (demodulátor 1200/2400 Hz, jinak stejně) → `1K2 ALT`, `2` zesílení FSK přijímače `G0`–`G3` (výchozí G3), `1` kontrola AX.25 zap/vyp, `3` READY pro Reticulum,
 `5` párování Bluetooth, `0` nulování čítačů, `EXIT` konec.
 
 ## Když příjem nic nedekóduje
@@ -32,11 +32,11 @@ Klávesy: `*` přijímací profil `1K2 A` (výchozí, demodulátor 1200/1800 Hz 
 * `FL`: kolik příznaků HDLC (`0x7E`) v nich dekodér našel. Kolem 8 je náhoda (šum). Skutečný packet má na začátku desítky příznaků, takže FL nad 20 znamená, že demodulátor bity chytá.
 * `BAD` na řádku `RX`: rámce, které se našly, ale nesedí jim kontrolní součet.
 
-**Automatický test příjmu.** Klávesa `4` zapne `AUTO`: aplikace každou minutu přepne na další z 12 kombinací
-(profil A/B/ALT × zesílení 0–3) a ke každé si zapisuje packety přijaté s nosnou. Klávesa `6` ukáže tabulku:
+**Automatický test příjmu.** Klávesa `4` zapne `AUTO`: aplikace každou minutu přepne na další z 16 kombinací
+(profil 2X/A/B/ALT × zesílení 0–3) a ke každé si zapisuje packety přijaté s nosnou. Klávesa `6` ukáže tabulku:
 `PKT` počet packetů, `AVG` a `MAX` průměr a maximum příznaků HDLC (kolem 8 = šum, nad 20 = demodulátor chytá bity),
-`RX` dobré rámce. `L` v tabulce znamená ALT, `<` označuje právě zkoušenou kombinaci. Šipky stránkují, v tabulce `4`
-zapne a vypne AUTO a `0` ji vynuluje. Nech běžet aspoň 15–30 minut na 144,800 a tabulku (obě stránky) vyfoť.
+`RX` dobré rámce. `X` v tabulce znamená 2X, `L` ALT, `<` označuje právě zkoušenou kombinaci. Šipky stránkují, v tabulce `4`
+zapne a vypne AUTO a `0` ji vynuluje. Nech běžet aspoň 15–30 minut na 144,800 a tabulku (všechny 3 stránky) vyfoť.
 
 Klávesa `9` ukáže surová data posledního packetu (šipky stránkují, EXIT zpět). Stačí je vyfotit. Z PC je stáhne
 `python3 tools/kissradio.py /dev/ttyUSB0 raw`.
@@ -95,8 +95,8 @@ LinBPQ: `PROTOCOL=KISS`, `KISSOPTIONS=ACKMODE`, `SPEED=115200`, `MAXFRAME=2`, `P
 
 ## Omezení
 
-* Příjem dělá FSK modem čipu: `1K2` je nastavený na Bell 202 (1200/2200 Hz) hodnotami z firmwaru TA1JS pro UV-K5, `1K2 ALT` je 1200/2400 Hz. Obojí je 1200 Bd. Na tomhle rádiu to na vzduchu zatím nikdo neověřil.
-* Modem čte 250 B po každém synchronizačním slově. Rámce tedy drž do ~200 B a okno malé (MAXFRAME 1–2).
+* Příjem `1K2 2X`: modem čipu vzorkuje linku 2400× za sekundu v oknech asi 2 kB (6,8 s) a aplikace dekóduje oba proudy vzorků. Stejně přijímá TNC BLE 0.6, které na rádiu s čipem 4829 dekódovalo 9 z 10 rámců. V této aplikaci to na vzduchu zatím nikdo neověřil.
+* Profily A/B/ALT čtou jen 250 B po synchronizaci. Pro ně drž rámce do ~200 B a okno malé (MAXFRAME 1–2).
 * Během vysílání se nečte kabel (vejde se ~540 B). Při MAXFRAME 2 a PACLEN 128 to nevadí.
 * Systém (verze ≤ 1.0.22) čte bajty z kabelu i jako příkazy monitoru. Textový řádek začínající `!` uvnitř dat by se
   vykonal jako příkaz. Opravu obsahuje `firmware-fixes.diff`. Do té doby použij Bluetooth nebo takové řádky

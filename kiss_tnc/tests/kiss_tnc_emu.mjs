@@ -75,6 +75,15 @@ function fifoOf(f, pre = 6, post = 3) { // what the chip's FIFO would hold: line
   return out;
 }
 
+function fifoOf2(f, pre = 6, post = 3) { // 2X: the chip samples at 2400: each line level twice, bytes in time order, high bit first
+  const one = fifoOf(f, pre, post), lv = [];
+  for (const v of one) for (let k = 0; k < 8; k++) { const b = (v >> k) & 1; lv.push(b, b); }
+  const out = [];
+  for (let i = 0; i < lv.length; i += 8) { let v = 0; for (let k = 0; k < 8; k++) v |= (lv[i + k] ?? 0) << (7 - k); out.push(v); }
+  if (out.length & 1) out.push(out[out.length - 1] & 1 ? 0xFF : 0);
+  return out;
+}
+
 // ---------------------------------------------------------------- the emulator
 class Emu extends LineLink {
   constructor(ext) {
@@ -192,14 +201,14 @@ check(nAfsk() === a0, 'and nothing of them, nor of port 1, went on the air');
 
 // receive: a UA (15 bytes) and an I frame with 180 bytes of information, put into the FSK modem's FIFO
 u0 = r.uart.length;
-r.raw('FSK ' + hex(fifoOf(UA)));
+r.raw('FSK ' + hex(fifoOf2(UA)));
 await until(r, () => unkiss(r.uart.slice(u0)).length >= 1, 'the UA from the air');
 let fr = unkiss(r.uart.slice(u0));
 check(fr.length === 1 && fr[0].cmd === 0 && hex(fr[0].data) === hex(UA), `the UA (15 bytes) heard and handed to the host: ${fr[0] && hex(fr[0].data)}`);
 u0 = r.uart.length;
 const I2 = frame('OK1ABC-1', 'OK0BBS', 0x12, Array.from({ length: 180 }, (_, i) => i === 7 ? 0xC0 : 32 + (i % 90)));
-const fifo = fifoOf(I2);
-check(fifo.length <= 250, `an I frame with 180 bytes of information fits the modem's 250 byte window (${fifo.length})`);
+const fifo = fifoOf2(I2);
+check(fifo.length <= 2042, `an I frame with 180 bytes of information fits the 2X window, 2042 bytes (${fifo.length})`);
 r.raw('FSK ' + hex(fifo));
 await until(r, () => unkiss(r.uart.slice(u0)).length >= 1, 'the I frame from the air');
 fr = unkiss(r.uart.slice(u0));
@@ -277,7 +286,7 @@ r.bytes(kiss(0x00, SABM));
 await until(r, () => nAfsk() > a0, 'a frame after retuning');
 check(hex(hdlcDecode(r.afsk.slice(a0).join(''))[0] || []) === hex(SABM), 'after retuning a frame still goes on the air');
 u0 = r.uart.length;
-r.raw('FSK ' + hex(fifoOf(UA)));
+r.raw('FSK ' + hex(fifoOf2(UA)));
 await until(r, () => unkiss(r.uart.slice(u0)).some(f => f.cmd === 0), 'a frame heard after retuning');
 check(unkiss(r.uart.slice(u0)).some(f => f.cmd === 0 && hex(f.data) === hex(UA)), 'and frames are still heard');
 
@@ -286,39 +295,41 @@ check(unkiss(r.uart.slice(u0)).some(f => f.cmd === 0 && hex(f.data) === hex(UA))
   const K9 = 19, t9 = r.texts.length;
   r.press(K9); await r.idle(75);
   const v = r.texts.slice(t9);
-  check(v.some(t => /^P1\/5 W \d+ 1K2 A G3/.test(t)) && v.some(t => /^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(t)), `9 shows the raw words: ${v.slice(0, 6).join(' | ')}`);
+  check(v.some(t => /^P1\/5 W \d+ 1K2 2X G3/.test(t)) && v.some(t => /^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(t)), `9 shows the raw words: ${v.slice(0, 6).join(' | ')}`);
   r.press(7); await r.idle(75);
   check(r.texts.slice(t9).some(t => /^P2\/5/.test(t)), 'DOWN: the next page');
   r.press(8); await r.idle(75);
   check(!!(await until(r, () => r.texts.slice(t9).some(t => /^MENU FREQ/.test(t)), 'back from the raw view')), 'EXIT: back');
 }
 
-// * cycles the receive profile (A, B, ALT), 2 the FSK RX gain (0-3); back to A G3 after
+// * cycles the receive profile (2X, A, B, ALT), 2 the FSK RX gain (0-3); back to 2X G3 after
 {
   const t = r.texts.length, pr = async k => { r.press(k); await r.idle(75); };
   await pr(12);
-  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 B G3 /.test(x)), 'profile B')), '* : 1K2 B');
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 A G3 /.test(x)), 'profile A')), '* : 1K2 A');
   await pr(10);
-  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 B G0 /.test(x)), 'gain 0')), '2 : gain 0');
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 A G0 /.test(x)), 'gain 0')), '2 : gain 0');
+  await pr(12);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 B G0 /.test(x)), 'B')), '* : 1K2 B');
   await pr(12);
   check(!!(await until(r, () => r.texts.slice(t).some(x => /^1K2 ALT G0 /.test(x)), 'ALT')), '* : 1K2 ALT');
   await pr(12); await pr(10); await pr(10); await pr(10);
-  check(!!(await until(r, () => lastText(r, /^1K2 /)?.startsWith('1K2 A G3 '), 'back to A G3')), `and back: ${lastText(r, /^1K2 /)}`);
+  check(!!(await until(r, () => lastText(r, /^1K2 /)?.startsWith('1K2 2X G3 '), 'back to 2X G3')), `and back: ${lastText(r, /^1K2 /)}`);
 }
 
 // 6: the receive test table; 4 starts AUTO (shown on the main screen too), 4 again stops it
 {
   const t = r.texts.length, pr = async k => { r.press(k); await r.idle(75); };
   await pr(15);
-  check(!!(await until(r, () => r.texts.slice(t).some(x => /^A3< +\d+ +\d+ +\d+ +\d+/.test(x)), 'table')), `6 shows the table: ${r.texts.slice(t).filter(x => /^(P1|    PKT|A[0-3])/.test(x)).slice(0, 6).join(' | ')}`);
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^X3< +\d+ +\d+ +\d+ +\d+/.test(x)), 'table')), `6 shows the table: ${r.texts.slice(t).filter(x => /^(P1|    PKT|X[0-3])/.test(x)).slice(0, 6).join(' | ')}`);
   await pr(13);
-  check(!!(await until(r, () => r.texts.slice(t).some(x => /^P1\/2 AUTO A3 \d+S/.test(x)), 'auto')), '4: AUTO with the seconds left');
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^P1\/3 AUTO X3 \d+S/.test(x)), 'auto')), '4: AUTO with the seconds left');
   await pr(7);
-  check(!!(await until(r, () => r.texts.slice(t).some(x => /^L3 /.test(x)), 'page 2')), 'DOWN: page 2 (ALT)');
+  check(!!(await until(r, () => r.texts.slice(t).some(x => /^B3 /.test(x)), 'page 2')), 'DOWN: page 2 (B)');
   await pr(8);
-  check(!!(await until(r, () => lastText(r, /^AUTO 1K2 A G3 /), 'main AUTO')), 'EXIT: the main screen says AUTO');
+  check(!!(await until(r, () => lastText(r, /^AUTO 1K2 2X G3 /), 'main AUTO')), 'EXIT: the main screen says AUTO');
   await pr(13);
-  check(!!(await until(r, () => lastText(r, /^1K2 A G3 /), 'auto off')), '4 again: AUTO off');
+  check(!!(await until(r, () => lastText(r, /^1K2 2X G3 /), 'auto off')), '4 again: AUTO off');
 }
 
 // the frequency list (MENU): a preset, an own frequency typed in, the bandwidth; kept for the next time
