@@ -11,8 +11,9 @@
  *
  * Keys: UP / DOWN the next channel in the range (empty memories skipped), PTT transmits on the channel shown, MENU
  * asks for the PIN; the volume is the knob's. The radio's own key lock (* held) works as everywhere: only PTT
- * then. In the settings UP / DOWN choose, digits type a channel, MENU changes,
- * EXIT locks. Wrong PIN three times: a minute's wait. The settings lock themselves after a minute alone. */
+ * then. In the settings UP / DOWN choose, digits type a channel, MENU changes, EXIT locks; ABOUT there (the
+ * owner's only) says how it behaves, what to do with a forgotten PIN, and its limits. Wrong PIN three times: a
+ * minute's wait. The settings lock themselves after a minute alone. */
 #include "app/userapp.h"
 #include "app/app.h"
 #include "app/keys.h"
@@ -24,7 +25,7 @@
 #include "ui/screen_apps.h"
 
 #define APP_HOME    1
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.26"
 #define APP_WARN    "Guards against fingers only: EXIT held at power-on starts the normal screen. Keep the PIN."
@@ -43,7 +44,7 @@ static const StorageFeature_t *s_store;
 static Rec_t s_rec;
 static bool  s_dirty;
 
-enum { ST_MAIN, ST_PIN, ST_ADMIN, ST_NEWPIN, ST_AGAIN };
+enum { ST_MAIN, ST_PIN, ST_ADMIN, ST_NEWPIN, ST_AGAIN, ST_ABOUT };
 static int      s_st;
 static uint8_t  s_in[4], s_in_n;         /* the digits typed */
 static uint8_t  s_new[4];                /* a new PIN, until it is typed again */
@@ -186,8 +187,74 @@ static void hold(void)
 }
 
 /* ---- the screens */
-static const char *const ROWS[] = { "FIRST CH", "LAST CH", "CHANGE PIN", "RADIO MENU", "LOCK" };
-#define NROWS 5
+static const char *const ROWS[] = { "FIRST CH", "LAST CH", "CHANGE PIN", "ABOUT", "RADIO MENU", "LOCK" };
+#define NROWS 6
+
+/* ABOUT, for the owner only (behind the PIN: it says how to get past the lock): pages of 10 lines, "*" a heading */
+static const char *const ABOUT[] = {
+	"*HOW IT WORKS",
+	"UP/DN: THE CHANNELS",
+	" OF THE RANGE ONLY,",
+	" EMPTY ONES SKIPPED",
+	"BOTH PTT SEND ON THE",
+	" CHANNEL SHOWN",
+	"NO VFO, A/B, DUAL",
+	" WATCH OR MENU",
+	"VOLUME: THE KNOB",
+	"HOLD *: KEY LOCK",
+	"*HOME SCREEN",
+	"SET AS HOME APP, IT",
+	" OPENS AT POWER-ON",
+	"RADIO MENU HERE: THE",
+	" RADIO'S OWN, THEN",
+	" BACK HERE, LOCKED",
+	"TO TURN IT OFF:",
+	" SYSTEM, HOME APP,",
+	" NORMAL",
+	"",
+	"*THE PIN",
+	"3 WRONG: 1 MIN WAIT",
+	"SETTINGS LOCK AFTER",
+	" 1 MIN WITH NO KEY",
+	"FORGOT IT: HOLD EXIT",
+	" AT POWER-ON, SET",
+	" HOME APP NORMAL,",
+	" DELETE LOCKEE AND",
+	" INSTALL IT AGAIN",
+	"",
+	"*ITS LIMITS",
+	"EXIT HELD AT POWER-ON",
+	" SKIPS LOCKEE ONCE",
+	"CABLE PROGRAMMING",
+	" STILL WORKS",
+	"KEEP THESE PAGES AND",
+	" THE PIN TO YOURSELF",
+	"",
+	"",
+	"",
+	"*MISTAKES",
+	"GITHUB ISSUES:",
+	"MICHALSIMAN/",
+	" UV-5R-MINI-APPS",
+};
+#define ABOUT_N    (int)(sizeof ABOUT / sizeof ABOUT[0])
+#define ABOUT_PAGES ((ABOUT_N + 9) / 10)
+static int s_page;
+
+static void draw_about(void)
+{
+	static char t[8];
+	char *o = APPS_PutInt(t, s_page + 1);
+
+	*o++ = '/';
+	APPS_PutInt(o, ABOUT_PAGES);
+	UI_TitleBar("ABOUT", t);
+	for (int i = 0; i < 10; i++) {
+		int n = s_page * 10 + i;
+		const char *l = n < ABOUT_N ? ABOUT[n] : "";
+		Print(i, l[0] == '*' ? l + 1 : l, l[0] == '*' ? COLOR_ACCENT : COLOR_TEXT);
+	}
+}
 
 static void draw_admin(void)
 {
@@ -384,9 +451,13 @@ static AppsResult_t admin_key(KEY_Code_t k, int d)
 			s_in_n = 0;
 			s_full = true;
 		} else if (s_sel == 3) {
+			s_st = ST_ABOUT;
+			s_page = 0;
+			s_full = true;
+		} else if (s_sel == 4) {
 			to_main();                   /* coming back from the radio's menu, it is locked */
 			return APPS_EXIT;            /* the home app: the radio's menu; opened from APPS: back there */
-		} else if (s_sel == 4)
+		} else if (s_sel == 5)
 			to_main();
 	} else if (k == KEY_ACT_EXIT)
 		to_main();
@@ -428,6 +499,12 @@ static AppsResult_t key(KEY_Code_t k)
 				pin_done();
 		}
 		return APPS_STAY;
+	case ST_ABOUT:
+		if (k == KEY_ACT_UP || k == KEY_ACT_DOWN)
+			s_page = (s_page + (k == KEY_ACT_UP ? ABOUT_PAGES - 1 : 1)) % ABOUT_PAGES;
+		else if (k == KEY_ACT_EXIT || k == KEY_ACT_MENU)
+			s_st = ST_ADMIN, s_full = true;
+		return APPS_STAY;
 	default:
 		return admin_key(k, d);
 	}
@@ -457,6 +534,15 @@ static AppsResult_t tick(bool full)
 			wipe("LOCKEE");
 		if (full || s_draw)
 			draw_admin();
+		s_draw = false;
+		return APPS_STAY;
+	}
+	if (s_st == ST_ABOUT) {
+		if (full || s_draw) {
+			if (full)
+				wipe("ABOUT");
+			draw_about();
+		}
 		s_draw = false;
 		return APPS_STAY;
 	}
