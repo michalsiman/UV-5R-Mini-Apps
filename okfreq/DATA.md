@@ -54,3 +54,8 @@ The names are the app's own: VHF1 to VHF5 and UHF1 to UHF9, numbered up from the
 
 VO-R/16/05.2020-6 also lists data-only channels (149.125, 149.250, 155.725, 156.150, 448.070, 448.170 MHz); they are not in
 the list. On the 1 W channels set the radio to LOW power. Its LOW output has not been measured.
+
+## Reporting a mistake
+
+A wrong frequency, tone or name can be reported as an issue at
+https://github.com/michalsiman/UV-5R-Mini-Apps/issues. Group 7 in the app (O APLIKACI) shows the same address.
