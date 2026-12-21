@@ -12,7 +12,9 @@
  * While a group is open, the selected side is on the selected row (apply): it is heard, and PTT transmits there
  * without leaving the app, a repeater with its shift and tone. Leaving puts the side back as it was.
  *
- * Keys: UP / DOWN choose, MENU opens a group or tunes, two digits go to that row of a group, PTT transmits on the
+ * MENU on a row asks: 1 into the lowest empty memory (SYS_FEATURE_MEMORY), the app stays open; 2 the VFO, as before.
+ *
+ * Keys: UP / DOWN choose, MENU opens a group or asks, two digits go to that row of a group, PTT transmits on the
  * row, EXIT back. */
 #include "app/userapp.h"
 #include "app/keys.h"
@@ -20,7 +22,7 @@
 #include "ui/screen_main.h"
 #include "ui/screen_menu.h"
 
-#define APP_VERSION "1.4"
+#define APP_VERSION "1.5"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 #define APP_WARN    "Tuning does not make transmitting legal. Amateur bands need a licence."
@@ -202,6 +204,11 @@ static Ent_t   s_gen;                       /* PMR446 rows are made here */
 static char    s_rows[UI_MENU_ROWS][20], s_value[16], s_note[22];
 static Vfo_t   s_saved;                     /* the side as it was before the app tuned it */
 static bool    s_own;                       /* the side is on the selected row: s_saved holds what goes back */
+static bool    s_ask;                       /* MENU on a row: memory or VFO? */
+static uint8_t s_ask_sel;                   /* 0 memory, 1 VFO */
+static int16_t s_free;                      /* the first empty memory, 0-based, or -1 */
+static char    s_msg[22];                   /* a line under the frequency for a moment, or "" */
+static uint32_t s_msg_until;
 
 static char *put(char *o, const char *s)
 {
@@ -274,6 +281,81 @@ static void note_of(char *b, const Ent_t *e)
 	}
 }
 
+/* the memory's name, 12 characters at most: the row's text cut at a space ("OK0BAB", "VHF1 172.650", "PRG ATIS") */
+static void name_of(char *b, const Ent_t *e)
+{
+	int n = 0, cut = 0;
+
+	while (n < 12 && e->name[n]) {
+		if (e->name[n] == ' ')
+			cut = n;
+		n++;
+	}
+	if (e->name[n] && e->name[n] != ' ' && cut)
+		n = cut;
+	memcpy(b, e->name, (size_t)n);
+	b[n] = 0;
+}
+
+/* The lowest empty memory, 0-based, or -1. CHANNEL_Next reads one slot a step, so this reads the filled ones at the
+ * start and one more. */
+static int16_t free_slot(void)
+{
+	int n = -1, x;
+
+	if (!gAppsFlashOk)
+		return -1;
+	for (;;) {
+		x = CHANNEL_Next(n, +1);
+		if (x < 0)
+			return 0;
+		if (x != n + 1)
+			return n + 1 < (int)CHANNEL_COUNT ? (int16_t)(n + 1) : -1;
+		n = x;
+	}
+}
+
+static void say(const char *s)
+{
+	put(s_msg, s);
+	s_msg_until = gAppsUptimeMs + 2000u;
+}
+
+/* the row into memory s_free: receive only for a listen-only row, low power on a 1 W channel, in the scan */
+static void save_row(const Ent_t *e)
+{
+	const MemoryFeature_t *mem = (const MemoryFeature_t *)SYS_Feature(SYS_FEATURE_MEMORY, MEMORY_FEATURE_REV);
+	Channel_t c;
+	char *o;
+
+	if (s_free < 0) {
+		say(gAppsFlashOk ? "PAMET JE PLNA" : "PAMET NEJDE");
+		return;
+	}
+	if (!mem || mem->size < offsetof(MemoryFeature_t, save) + sizeof mem->save) {
+		say("SYSTEM NEUMI ULOZIT");
+		return;
+	}
+	memset(&c, 0, sizeof c);
+	c.rx = e->f;
+	c.tx = e->fl & F_RX ? 0 : e->off ? (uint32_t)((int32_t)e->f + (int32_t)e->off * 100) : e->f;
+	c.tx_tone = e->off ? e->tone : 0;
+	c.low_power = (e->fl & F_1W) != 0;
+	c.narrow = (e->fl & F_NARROW) != 0;
+	c.scan = true;
+	name_of(c.name, e);
+	if (!mem->save((uint16_t)s_free, &c)) {
+		say("ULOZENI SELHALO");
+		return;
+	}
+	o = put(s_msg, "ULOZENO DO ");
+	*o++ = (char)('0' + (s_free + 1) / 100);
+	*o++ = (char)('0' + (s_free + 1) / 10 % 10);
+	*o++ = (char)('0' + (s_free + 1) % 10);
+	*o = 0;
+	s_msg_until = gAppsUptimeMs + 2000u;
+}
+
 static void corner(char *c, int sel, int n)
 {
 	char *p = c;
@@ -297,6 +379,31 @@ static void draw(bool full)
 	s_full = false;
 	memset(&m, 0, sizeof m);
 	m.cursor = -1;
+	if (s_ask) {
+		const Ent_t *e = ent(s_g, s_sel);
+		char *o;
+		m.title = "ULOZIT";
+		if (s_free >= 0) {
+			o = put(s_rows[0], "DO PAMETI ");
+			*o++ = (char)('0' + (s_free + 1) / 100);
+			*o++ = (char)('0' + (s_free + 1) / 10 % 10);
+			*o++ = (char)('0' + (s_free + 1) % 10);
+			*o = 0;
+		} else
+			put(s_rows[0], gAppsFlashOk ? "PAMET JE PLNA" : "PAMET NEJDE");
+		m.name[0] = s_rows[0];
+		m.name[1] = "NALADIT VFO";
+		m.num[0] = 1;
+		m.num[1] = 2;
+		UI_FormatFreq(s_value, e->f);
+		name_of(s_note, e);
+		m.value = s_value;
+		m.note = s_note;
+		m.count = 2;
+		m.sel = s_ask_sel;
+		UI_MenuDraw(&m, full);
+		return;
+	}
 	if (s_g < 0) {
 		n = NG;
 		sel = s_gsel;
@@ -322,7 +429,10 @@ static void draw(bool full)
 		}
 		e = ent(s_g, sel);
 		UI_FormatFreq(s_value, e->f);
-		note_of(s_note, e);
+		if (s_msg[0])
+			put(s_note, s_msg);
+		else
+			note_of(s_note, e);
 		m.value = s_value;
 		m.note = s_note;
 	}
@@ -420,6 +530,8 @@ static void enter(void)
 	s_g = -1;
 	s_typed = -1;
 	s_own = false;
+	s_ask = false;
+	s_msg[0] = 0;
 }
 
 static void leave(void) { release(); }
@@ -442,6 +554,28 @@ static AppsResult_t key(KEY_Code_t k)
 
 	if (RADIO_State() == RADIO_TX)          /* the row stays where it transmits */
 		return APPS_STAY;
+	if (s_ask) {                            /* MENU on a row: 1 memory, 2 VFO */
+		int d2 = KEY_Digit(k);
+		if (k == KEY_ACT_UP || k == KEY_ACT_DOWN)
+			s_ask_sel ^= 1u;
+		else if (k == KEY_ACT_EXIT)
+			s_ask = false;
+		else if (k == KEY_ACT_MENU || d2 == 1 || d2 == 2) {
+			if (d2 > 0)
+				s_ask_sel = (uint8_t)(d2 - 1);
+			s_ask = false;
+			if (s_ask_sel) {
+				release();                  /* tune() starts from the side as it was */
+				return tune(ent(s_g, s_sel));
+			}
+			save_row(ent(s_g, s_sel));
+		} else
+			return APPS_STAY;
+		s_full = true;
+		draw(false);
+		return APPS_STAY;
+	}
+	s_msg[0] = 0;
 	if (k == KEY_ACT_EXIT) {
 		if (s_typed >= 0)
 			s_typed = -1;
@@ -468,9 +602,13 @@ static AppsResult_t key(KEY_Code_t k)
 		go(sel, top, k == KEY_ACT_UP ? (*sel ? *sel - 1 : n - 1) : (*sel + 1 < n ? *sel + 1 : 0));
 	} else if (k == KEY_ACT_MENU) {
 		s_typed = -1;
-		if (s_g >= 0) {
-			release();                      /* tune() starts from the side as it was */
-			return tune(ent(s_g, s_sel));
+		if (s_g >= 0) {                     /* ask: into a memory, or the VFO */
+			s_ask = true;
+			s_ask_sel = 0;
+			s_free = free_slot();
+			s_full = true;
+			draw(false);
+			return APPS_STAY;
 		}
 		open_group(s_gsel);
 	} else
@@ -483,11 +621,15 @@ static AppsResult_t key(KEY_Code_t k)
 
 static AppsResult_t tick(bool full)
 {
+	if (s_msg[0] && (int32_t)(gAppsUptimeMs - s_msg_until) >= 0) {
+		s_msg[0] = 0;
+		draw(false);
+	}
 	if (full)
 		draw(true);
 	return APPS_STAY;
 }
 
 USER_APP_FULL("OK FREQS", enter, key, tick, leave, false, true,
-	"UP/DN  VYBER\nMENU  OTEVRIT/NALADIT\nPTT  VYSILAT ZDE\n1-6  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
+	"UP/DN  VYBER\nMENU  OTEVRIT/ULOZIT\nPTT  VYSILAT ZDE\n1-6  SKUPINA\n0-9  RADEK SKUPINY\nEXIT  ZPET\n"
 	"VYBRANY RADEK HRAJE\nU PREVADECE POSUN\n I TON", busy);
