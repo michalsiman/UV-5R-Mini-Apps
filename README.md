@@ -19,7 +19,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [DODGE](dodge) | a game | Games |
 | [GLASS](glass) | hundreds of MHz on one screen; receive only | Listen |
 | [LEVEL](level) | signal levels, to compare antennas | Tools |
-| [LOCKEE](lockee) | a radio locked to a few channels (children, a company, an event): channels, PTT and volume only, a PIN for the owner; a home screen | Tools |
+| [LOCKEE](lockee) | a radio locked to a few channels (children, a company, an event): channels and PTT only, a PIN for the owner; a home screen | Tools |
 | [MDC ID](mdcid) | MDC1200 unit numbers; receive only | Digital |
 | [METRONOME](metronome) | 30 to 240 beats a minute | Tools |
 | [MINES](mines) | a game | Games |

@@ -1,22 +1,22 @@
 /* Open-UV5R-Mini: LOCKEE, a radio locked to a few channels, for children, a company or an event: whoever holds it can
- * only step through the channels its owner chose, transmit, change the volume and turn it off and on.
+ * only step through the channels its owner chose, transmit, turn the volume knob and turn it off and on.
  *
  * It is a home screen (APP_HOME, docs/HOME-APPS.md): set as HOME APP it opens at power-on and never leaves by itself.
  * No VFO, no A/B, no dual watch (an app with the receiver to itself: dual watch waits while it is open), no menu.
- * The owner's PIN (4 digits, MENU on the main screen) opens its settings: the first and the last channel, the volume
- * keys, a new PIN, and the radio's own menu (leaving that menu comes back here, locked).
+ * The owner's PIN (4 digits, MENU on the main screen) opens its settings: the first and the last channel, a new PIN,
+ * and the radio's own menu (leaving that menu comes back here, locked).
  *
  * It guards against fingers, not against someone who knows the radio: EXIT held at power-on starts the normal screen
  * for that run, and the web page and CHIRP can program the radio over the cable as before.
  *
- * Keys: UP / DOWN the next channel in the range (empty memories skipped), F+UP / F+DOWN the volume (if allowed), PTT
- * transmits on the channel shown, MENU asks for the PIN. In the settings UP / DOWN choose, digits type a channel, MENU
- * changes, EXIT locks. Wrong PIN three times: a minute's wait. The settings lock themselves after a minute alone. */
+ * Keys: UP / DOWN the next channel in the range (empty memories skipped), PTT transmits on the channel shown, MENU
+ * asks for the PIN; the volume is the knob's. The radio's own key lock (* held) works as everywhere: only PTT
+ * then. In the settings UP / DOWN choose, digits type a channel, MENU changes,
+ * EXIT locks. Wrong PIN three times: a minute's wait. The settings lock themselves after a minute alone. */
 #include "app/userapp.h"
 #include "app/app.h"
 #include "app/keys.h"
 #include "app/appdata.h"
-#include "app/menu.h"
 #include "module/feature.h"
 #include "radio/radio.h"
 #include "driver/st7735s.h"
@@ -31,17 +31,15 @@
 
 #define CHAR_W 6                         /* a letter of UI_PrintString at size 1 */
 
-/* ---- what is kept: the PIN, the range of channels (0-based) and the volume keys */
+/* ---- what is kept: the PIN, the range of channels (0-based) */
 #define KEY_REC 0x4C4B4531u              /* "LKE1" */
 typedef struct {
 	uint8_t  pin[4];                     /* digits */
 	uint16_t first, last;
-	uint8_t  vol;                        /* F+UP / F+DOWN change the volume */
-	uint8_t  spare;
+	uint8_t  spare[2];
 } Rec_t;
 
 static const StorageFeature_t *s_store;
-static const MenuFeature_t    *s_menu;
 static Rec_t s_rec;
 static bool  s_dirty;
 
@@ -52,12 +50,10 @@ static uint8_t  s_new[4];                /* a new PIN, until it is typed again *
 static uint8_t  s_wrong;                 /* wrong PINs in a row */
 static uint32_t s_wait_ms;               /* after three: no PIN until this is 0 */
 static uint32_t s_idle_ms;               /* since the last key, in the PIN and the settings */
-static uint16_t s_note_ms, s_look_ms, s_save_ms;
+static uint16_t s_look_ms, s_save_ms;
 static bool     s_have;                  /* a PIN was chosen: the app is locked */
-static const char *s_note;               /* a short message on the main screen's bottom line */
 static int      s_sel, s_num, s_num_n;   /* the settings' row; a channel number being typed */
 static int      s_state = -1;            /* receiving / sending, as drawn */
-static int      s_vol_id = -1;           /* the VOLUME setting's id, -1 none */
 static bool     s_full, s_draw, s_none;  /* s_none: no channel in the range has anything in it */
 static char     s_big[14], s_small[22];
 
@@ -136,13 +132,6 @@ static void line(const char *t, int y, int most, uint16_t color, int slot)
 	s_old[slot].h = h;
 }
 
-static void note(const char *t)
-{
-	s_note = t;
-	s_note_ms = 2000;
-	s_draw = true;
-}
-
 /* ---- keeping it */
 static void save(void)
 {
@@ -158,7 +147,6 @@ static bool load(void)
 		return true;
 	s_rec.first = 0;                     /* PMR446's 16 channels in memories 1 to 16 is the usual case */
 	s_rec.last = 15;
-	s_rec.vol = 1;
 	return false;
 }
 
@@ -197,49 +185,9 @@ static void hold(void)
 		s_none = false;
 }
 
-/* ---- the volume, through the radio's own setting */
-static void find_volume(void)
-{
-	SetRow_t r;
-
-	s_vol_id = -1;
-	for (int sec = 0; s_menu && sec < s_menu->sections() && s_vol_id < 0; sec++)
-		for (int i = 0, id; (id = s_menu->row(sec, i)) >= 0; i++)
-			if (s_menu->get(id, &r) && same(r.name, "VOLUME")) {
-				s_vol_id = id;
-				break;
-			}
-}
-
-static void volume(int dir)
-{
-	static char t[16];
-	SetRow_t r;
-	char v[8];
-
-	if (s_vol_id < 0 || !s_menu->get(s_vol_id, &r))
-		return;
-	if (r.kind == SETK_STEP)
-		v[0] = dir > 0 ? '+' : '-', v[1] = 0;
-	else if (r.kind == SETK_LIST && r.a > 0) {
-		int b = r.b + dir;
-		if (b < 0 || b >= r.a)
-			return;
-		*APPS_PutInt(v, b) = 0;
-	} else
-		return;
-	if (s_menu->put(s_vol_id, v))
-		return;
-	if (s_menu->get(s_vol_id, &r)) {
-		char *o = Put(t, "VOLUME ");
-		copy(o, r.value, (unsigned)(sizeof t - (unsigned)(o - t)));
-		note(t);
-	}
-}
-
 /* ---- the screens */
-static const char *const ROWS[] = { "FIRST CH", "LAST CH", "VOLUME KEYS", "CHANGE PIN", "RADIO MENU", "LOCK" };
-#define NROWS 6
+static const char *const ROWS[] = { "FIRST CH", "LAST CH", "CHANGE PIN", "RADIO MENU", "LOCK" };
+#define NROWS 5
 
 static void draw_admin(void)
 {
@@ -255,8 +203,7 @@ static void draw_admin(void)
 					v[k] = '_';
 			} else
 				put3(v, (i == 0 ? s_rec.first : s_rec.last) + 1);
-		} else if (i == 2)
-			copy(v, s_rec.vol ? "ON" : "OFF", sizeof v);
+		}
 		ST7735S_FillRect(0, (uint8_t)(y - 2), 128, 12, i == s_sel ? COLOR_BAR : COLOR_BG);
 		UI_PrintString(ROWS[i], 4, (uint8_t)y, c, i == s_sel ? COLOR_BAR : COLOR_BG, 1);
 		if (v[0])
@@ -329,13 +276,10 @@ static void to_main(void)
 static void enter(void)
 {
 	s_store = (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, 1);
-	s_menu = (const MenuFeature_t *)SYS_Feature(SYS_FEATURE_MENU, 1);
-	find_volume();
 	s_dirty = false;
 	s_wrong = 0;
 	s_wait_ms = s_idle_ms = 0;
-	s_note = 0;
-	s_note_ms = s_look_ms = 0;
+	s_look_ms = 0;
 	s_sel = 0;
 	s_save_ms = 0;
 	if ((s_have = load())) {
@@ -436,16 +380,13 @@ static AppsResult_t admin_key(KEY_Code_t k, int d)
 		s_sel = (s_sel + (k == KEY_ACT_UP ? NROWS - 1 : 1)) % NROWS;   /* UP is the row above */
 	} else if (k == KEY_ACT_MENU) {
 		if (s_sel == 2) {
-			s_rec.vol = !s_rec.vol;
-			s_dirty = true;
-		} else if (s_sel == 3) {
 			s_st = ST_NEWPIN;
 			s_in_n = 0;
 			s_full = true;
-		} else if (s_sel == 4) {
+		} else if (s_sel == 3) {
 			to_main();                   /* coming back from the radio's menu, it is locked */
 			return APPS_EXIT;            /* the home app: the radio's menu; opened from APPS: back there */
-		} else if (s_sel == 5)
+		} else if (s_sel == 4)
 			to_main();
 	} else if (k == KEY_ACT_EXIT)
 		to_main();
@@ -463,9 +404,7 @@ static AppsResult_t key(KEY_Code_t k)
 		if (k == KEY_ACT_UP || k == KEY_ACT_DOWN) {
 			if (!step(APP_Channel(), k == KEY_ACT_UP ? 1 : -1))
 				RADIO_Beep(400, 120);
-		} else if ((k == KEY_HASH || k == KEY_STAR) && s_rec.vol)   /* F+UP, F+DOWN */
-			volume(k == KEY_HASH ? 1 : -1);
-		else if (k == KEY_ACT_MENU) {
+		} else if (k == KEY_ACT_MENU) {
 			s_st = ST_PIN;
 			s_in_n = 0;
 			s_full = true;
@@ -544,12 +483,8 @@ static AppsResult_t tick(bool full)
 			line(s_big, 40, 4, COLOR_TEXT, SLOT_NAME);
 			line(s_small, 80, 1, COLOR_DIM, SLOT_SMALL);
 		}
-		if (s_draw || full)
-			line(s_note_ms ? s_note : "", 118, 1, COLOR_ACCENT, SLOT_NOTE);
 		s_draw = false;
 	}
-	if (s_note_ms && (s_note_ms = s_note_ms > APP_TICK_MS ? (uint16_t)(s_note_ms - APP_TICK_MS) : 0) == 0)
-		s_draw = true;
 	if (state != s_state) {
 		s_state = state;
 		line(state == 2 ? "SENDING" : state == 1 ? "RECEIVING" : "", 98, 2, state == 2 ? COLOR_WARN : COLOR_RX, SLOT_STATE);
@@ -560,5 +495,5 @@ static AppsResult_t tick(bool full)
 static bool own_rx(void) { return true; }          /* dual watch waits, and a call does not cover it */
 
 USER_APP_FULL("LOCKEE", enter, key, tick, leave, false, true,
-              "UP/DN  CHANNEL\nPTT  TRANSMIT\nF+UP/DN  VOLUME\nMENU  OWNER PIN\n\nSETTINGS:\nUP/DN  ROW\n0-9  CHANNEL NUMBER\nMENU  CHANGE\nEXIT  LOCK",
+              "UP/DN  CHANNEL\nPTT  TRANSMIT\nKNOB  VOLUME\nHOLD *  KEY LOCK\nMENU  OWNER PIN\n\nSETTINGS:\nUP/DN  ROW\n0-9  CHANNEL NUMBER\nMENU  CHANGE\nEXIT  LOCK",
               own_rx);
