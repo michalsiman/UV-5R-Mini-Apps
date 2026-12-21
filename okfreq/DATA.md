@@ -1,7 +1,7 @@
 # OK FREQS: where the frequencies come from
 
 Collected 2026-12-19. None of the lists below was read from the official document itself: the session that made them could
-not reach ctu.gov.cz, aim.rlp.cz or crk.cz. Check them against those sources before relying on them, and send corrections.
+not reach ctu.gov.cz or aim.rlp.cz. ČRK keeps no official repeater list. Check them against those sources before relying on them, and send corrections.
 
 ## Groups
 
@@ -23,12 +23,14 @@ From the mapy73.pl database ([github.com/Hotel-Foxtrot-Tango-Echo/przemienniki-m
 working with FM are listed. DMR-only, switched off, and FM entries that are probably digital are left out.
 
 The tone is the CTCSS tone sent on transmit. No tone means carrier access or none known. The receive tone is left off, so
-everything on the output is heard.
+everything on the output is heard, except where the repeater is known to send the tone too (OK0AE): there it is also
+the receive tone.
 
 Uncertain entries:
 
 | Repeater | Why |
 | --- | --- |
+| OK0AE | corrected 2026-12-21 by the app's author: CTCSS 77.0 on receive and transmit (both databases had carrier access) |
 | OK0AC, OK0ACC | the same frequency and site, different tones (88.5, 136.5); one probably replaced the other |
 | OK0I, OK0T (2 m) | the same frequency in Teplice; OK0I may be an old entry |
 | OK0AD | mapy73 says a 1750 Hz burst, przemienniki.net says 88.5; listed with no tone |
