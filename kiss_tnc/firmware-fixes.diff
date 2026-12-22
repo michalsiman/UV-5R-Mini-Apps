@@ -1,0 +1,27 @@
+diff --git a/src/app/app.c b/src/app/app.c
+index 1a75e18..8d5d22d 100644
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -5564,7 +5564,8 @@ void APP_Tick(void)
+ 				s_cable_ms = gAppsUptimeMs;
+ 				s_cable_used = true;
+ 			}
+-			MON_Feed(mb, mn);           /* monitor commands first, then CHIRP sees the same bytes */
++			if (!SERIAL_Claimed())      /* an app's session (a KISS TNC, a terminal) carries any text: not commands */
++				MON_Feed(mb, mn);       /* monitor commands first, then CHIRP sees the same bytes */
+ 			for (int more = 0; (UPD_Busy() || REMSET_Busy()) && mn > 0 && more < 64; more++) {
+ 				mn = UART_Receive(mb, sizeof mb, 0);
+ 				MON_Feed(mb, mn);
+diff --git a/src/radio/ax25.h b/src/radio/ax25.h
+index 22ed4af..1a1ab2a 100644
+--- a/src/radio/ax25.h
++++ b/src/radio/ax25.h
+@@ -19,7 +19,7 @@
+ #include <stdint.h>
+ 
+ #define AX25_MAX_FRAME 256u              /* enough for APRS (the spec allows 332: 10 addresses, 256 information) */
+-#define AX25_MIN_FRAME 18u               /* two addresses, control, one byte, FCS */
++#define AX25_MIN_FRAME 17u               /* two addresses, control, FCS: SABM, UA, RR ... have no more */
+ 
+ uint16_t AX25_Fcs(const uint8_t *p, unsigned n);
+ 

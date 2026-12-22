@@ -1,0 +1,61 @@
+diff --git a/emu/boot_chain.py b/emu/boot_chain.py
+index 97cad61..d727eb3 100644
+--- a/emu/boot_chain.py
++++ b/emu/boot_chain.py
+@@ -45,6 +45,7 @@ def main():
+     ap.add_argument('--ticks', type=int, default=3)
+     ap.add_argument('--serve', action='store_true')
+     ap.add_argument('--ble-link', action='store_true', help='with --serve: model Bluetooth monitor input; UART hex injects wired data')
++    ap.add_argument('--hexuart', action='store_true', help='with --serve: HEX lines are cable bytes, the cable out is #uart-out hex, TX tones are #afsk')
+     ap.add_argument('--bt', action='store_true', help='with --serve: Bluetooth goes on and off, with nothing behind it')
+     ap.add_argument('--ext')
+     ap.add_argument('--calib', action='store_true', help='with --serve: a made-up transmit calibration, so that it transmits')
+@@ -306,6 +307,8 @@ def main():
+             if line.startswith('FSK '):      # FSK hex: a packet at the BK4819's modem, as a transmitter's FIFO had it
+                 fsk[:] = [bytes.fromhex(line[4:]), -2]
+                 line = ''
++            if a.hexuart and line.startswith('HEX '):
++                return bytes.fromhex(line[4:].strip())
+             if a.ble_link and line.startswith('UART '):
+                 if not cable_paused:
+                     waiting.extend(bytes.fromhex(line[5:]))
+@@ -348,7 +351,7 @@ def main():
+ 
+         def wired_output(at, n):
+             data = bus.read(at, n)
+-            if a.ble_link:
++            if a.ble_link or a.hexuart:
+                 print('#uart-out ' + data.hex(), flush=True)
+             else:
+                 sys.stdout.write(data.decode('latin1'))
+@@ -462,6 +465,30 @@ def main():
+                     fsk[1] = max(fsk[1], 0)
+             ret()
+         m.observe[sysm['BK4819_WriteRegister']] = bk_write
++        if a.hexuart:                            # the AFSK tones a transmission is made of, and a clock that moves
++            raw = [0]
++            def sys_raw(c):
++                raw[0] = raw[0] + 50000 & 0xFFFFFFFF
++                ret(raw[0])
++            m.observe[sysm['SYSTEM_Raw']] = sys_raw
++            tones = []
++            def tone_pair(c):
++                tones.append(c.R[0] & 0xFFFF)
++                ret()
++            m.observe[sysm['BK4819_TxTonePair']] = tone_pair
++            bk_plain = m.observe[sysm['BK4819_WriteRegister']]
++            def bk_tone(c):                      # an app that sets tone 1 itself (REG_71) while the generator is on
++                if c.R[0] == 0x71 and tones:
++                    tones.append(c.R[1] & 0xFFFF)
++                bk_plain(c)
++            m.observe[sysm['BK4819_WriteRegister']] = bk_tone
++            def tone_off(c):
++                if tones:                        # NRZI undone: the same tone again is a 1
++                    print('#afsk ' + ''.join('1' if t == u else '0' for u, t in zip(tones, tones[1:])), flush=True)
++                    tones.clear()
++                ret()
++            m.observe[sysm['RADIO_TxToneOff']] = tone_off
++            m.observe[sysm['RADIO_StartTx']] = lambda c: print('#keyup', flush=True)
+         if a.calib:
+             for n, v in (('CALIB_Present', lambda c: 1), ('CALIB_PaBias', lambda c: 40 if c.R[1] & 255 else 100), ('CALIB_PaGain', lambda c: 0x80)):
+                 m.observe[sysm[n]] = lambda c, v=v: ret(v(c))

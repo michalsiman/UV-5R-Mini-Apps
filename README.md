@@ -27,6 +27,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [OK FREQS](okfreq) | Czech frequencies: calling, OK0 repeaters with shift and tone, shared channels, PMR446, air | Tools |
 | [PAGER](pager-decoder) | **Experimental: run on a radio, no real page heard yet.** POCSAG 512/1200/2400 and FLEX 1600/3200/6400 pages; POCSAG can use the chip's own modem without the wire, FLEX needs the receive-audio wire | Listen |
 | [REFLEX](reflex) | how fast are you | Games |
+| [KISS TNC](kiss_tnc) | **Experimental: the 2X receive of 1.0 is not tried on air yet.** A general packet TNC: 1200 bit/s AX.25 for any KISS host (BBS, file transfer, APRS) over the cable or Bluetooth; the host can set frequency, bandwidth and power | Digital |
 | [RNS TNC](rns_tnc) | **Experimental, not tried on a radio.** A KISS TNC for Reticulum: the programming cable in, AFSK out, MTU 224, no AX.25 header | Digital |
 | [SAT](sat) | FM satellites with the Doppler shift followed; receive only | Listen |
 | [TONECALL](tonecall) | tone bursts for repeaters | Tools |
