@@ -1,5 +1,5 @@
-/* Open-UV5R-Mini: BOULDER, a digging puzzle in caves that are different every time. A tribute to the falling rock
- * games of the 1980s; the rules below, the pictures and the cave maker are our own, no map or picture of another game.
+/* Open-UV5R-Mini: KRYSTAL, a digging puzzle in caves that are different every time. The rules below, the pictures
+ * and the cave maker are our own.
  *
  * Dig through the earth, collect the quartz crystals a radio needs and leave by the hatch, which opens when there
  * are enough. Stones and crystals fall when nothing holds them, and roll off each other. What falls on the digger
@@ -32,7 +32,7 @@
 #define TILE 8
 #define STEP_MS   130u
 #define REPEAT_MS 230u                   /* a key held this long walks on; a shorter press is one square */
-#define SAVE_KEY  0x424C4431u            /* "BLD1" */
+#define SAVE_KEY  0x4B525931u            /* "KRY1" */
 #define LIVES_MAX 9
 
 /* a square: what it is, and flags */
@@ -491,7 +491,7 @@ static void title(void)
 {
 	char b[24];
 
-	Clear("BOULDER", APP_VERSION);
+	Clear("KRYSTAL", APP_VERSION);
 	for (int x = 0; x < VW; x++) {
 		picture(x % 5 == 2 ? CRYSTAL : x % 3 ? EARTH : STONE, x * TILE, 13);
 		picture(x == 6 ? HERO : x < 6 ? EMPTY : EARTH, x * TILE, 21);
@@ -787,6 +787,6 @@ static AppsResult_t tick(bool full)
 	return APPS_STAY;
 }
 
-USER_APP("BOULDER", enter, key, tick, leave,
+USER_APP("KRYSTAL", enter, key, tick, leave,
          "2 4 6 8  WALK, DIG\nUP/DN  WALK\n5  BLAST AHEAD\nMENU  PAUSE\n0  GIVE UP (PAUSE)\n#  SOUND\nEXIT  LEAVE\n"
          "PUSH STONES SIDEWAYS\nBLAST: STONE, WALL,\nCLAY OR SPARK");

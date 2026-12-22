@@ -12,13 +12,13 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [AES TEXT](aestext) | **Research only, for a dummy load.** Encrypted text in servers and channels | Digital |
 | [ANTENNA](antenna) | antenna lengths for a frequency | Tools |
 | [BITCHAT](bitchat) | the [Bitchat](https://github.com/permissionlesstech/bitchat) mesh over Bluetooth: public and private chats | Bluetooth |
-| [BOULDER](boulder) | **Not yet tried on a radio.** A digging puzzle: falling stones, crystals to collect, random caves | Games |
 | [BREAKOUT](breakout) | a game | Games |
 | [CALC](calc) | a calculator | Tools |
 | [CW BEACON](cwbeacon) | a line of Morse, once or every few minutes | Digital |
 | [DMR](dmr) | **Experimental, not yet tried on a radio.** Both time slots: colour code, talkgroup, who talks, and the voice; text messages and trunked systems; receive only; needs the receive-audio wire | Listen |
 | [DODGE](dodge) | a game | Games |
 | [GLASS](glass) | hundreds of MHz on one screen; receive only | Listen |
+| [KRYSTAL](krystal) | **Not yet tried on a radio.** A digging puzzle: falling stones, crystals to collect, random caves | Games |
 | [LEVEL](level) | signal levels, to compare antennas | Tools |
 | [LOCKEE](lockee) | a radio locked to a few channels (children, a company, an event): channels and PTT only, a PIN for the owner; a home screen | Tools |
 | [MDC ID](mdcid) | MDC1200 unit numbers; receive only | Digital |
