@@ -12,7 +12,8 @@
  * Keys: UP / DOWN the next channel in the range (empty memories skipped), PTT transmits on the channel shown, MENU
  * asks for the PIN; the volume is the knob's. The radio's own key lock (* held) works as everywhere: only PTT
  * then. In the settings UP / DOWN choose, digits type a channel, MENU changes, EXIT locks. BELOW NAME: nothing, the
- * channel's number, or LINE 1 and LINE 2, the owner's text typed here as on a phone. ABOUT there (the
+ * channel's number, or LINE 1 and LINE 2, the owner's text typed here as on a phone. The channel's PTT-ID code, when
+ * it sends one, is always on the bottom line. ABOUT there (the
  * owner's only) says how it behaves, what to do with a forgotten PIN, and its limits. Wrong PIN three times: a
  * minute's wait. The settings lock themselves after a minute alone. */
 #include "app/userapp.h"
@@ -25,9 +26,10 @@
 #include "ui/helper.h"
 #include "ui/screen_apps.h"
 #include "ui/textentry.h"
+#include "driver/extflash.h"
 
 #define APP_HOME    1
-#define APP_VERSION "1.2"
+#define APP_VERSION "1.3"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.26"
 #define APP_WARN    "Guards against fingers only: EXIT held at power-on starts the normal screen. Keep the PIN."
@@ -107,7 +109,7 @@ static char *put3(char *o, int v)
 }
 
 /* ---- drawing: each line has a slot that remembers where it was, so a new text clears only what the old one covered */
-enum { SLOT_NAME, SLOT_SMALL, SLOT_SMALL2, SLOT_STATE, SLOT_NOTE, SLOTS };
+enum { SLOT_NAME, SLOT_SMALL, SLOT_SMALL2, SLOT_STATE, SLOT_NOTE, SLOT_PTTID, SLOTS };
 typedef struct { int x, y, w, h; } Spot_t;
 static Spot_t s_old[SLOTS];
 
@@ -222,6 +224,45 @@ static void hold(void)
 		s_none = false;
 }
 
+/* ---- PTT-ID: the DTMF code the radio sends with PTT (app.c ptt_id_start), shown on the bottom line whenever it is
+ * on. It is sent when the channel asks for it (channel byte 13: bit 0 at the start, bit 1 at the end) and the ANI
+ * block lets it (external 0xA000 byte 6, the same bits); the codes are at 0xA180 (start) and 0xA190 (end), 0-15
+ * each (0-9, A-D, *, #), 0xFF ends (store/settings.h). Read again every few seconds: the web page or CHIRP can change
+ * them. */
+#define FLASH_ANI     0xA000u
+#define FLASH_UP_CODE 0xA180u
+#define FLASH_DN_CODE 0xA190u
+static uint8_t  s_ani6, s_code[2][16];
+static uint16_t s_id_ms;
+static char     s_pttid[22];
+
+static void read_pttid(void)
+{
+	uint8_t ani[7];
+
+	EXTFLASH_Read(FLASH_ANI, ani, sizeof ani);
+	s_ani6 = ani[6];
+	EXTFLASH_Read(FLASH_UP_CODE, s_code[0], sizeof s_code[0]);
+	EXTFLASH_Read(FLASH_DN_CODE, s_code[1], sizeof s_code[1]);
+}
+
+/* "PTT ID 123", the start's code (the end's if only that is sent), or "" */
+static void pttid_text(char *t)
+{
+	static const char DIGITS[] = "0123456789ABCD*#";
+	const Vfo_t *v = APP_Vfo();
+	unsigned on = (v ? v->ptt_id : 0u) & s_ani6 & 3u, w = (on & 1u) ? 0u : 1u;
+	char *o;
+
+	t[0] = 0;
+	if (!on || s_none || s_code[w][0] > 15u)
+		return;
+	o = Put(t, "PTT ID ");
+	for (unsigned i = 0; i < 14u && s_code[w][i] <= 15u; i++)
+		*o++ = DIGITS[s_code[w][i]];
+	*o = 0;
+}
+
 /* ---- the screens */
 static const char *const ROWS[] = { "FIRST CH", "LAST CH", "BELOW NAME", "LINE 1", "LINE 2", "CHANGE PIN", "ABOUT",
 	"RADIO MENU", "LOCK" };
@@ -279,6 +320,16 @@ static const char *const ABOUT[] = {
 	"TYPED AS ON A PHONE:",
 	" # LETTERS/DIGITS,",
 	" * DELETES",
+	"",
+	"*PTT ID",
+	"WHEN THE CHANNEL",
+	" SENDS ONE, ITS CODE",
+	" IS ON THE BOTTOM",
+	" LINE, ALWAYS",
+	"SET IT ON THE WEB",
+	" PAGE OR IN CHIRP",
+	"",
+	"",
 	"",
 	"*MISTAKES",
 	"GITHUB ISSUES:",
@@ -400,6 +451,14 @@ static bool look(void)
 		else
 			copy(big, num, sizeof big);
 	}
+	{
+		char id[22];
+		pttid_text(id);
+		if (!same(id, s_pttid)) {
+			copy(s_pttid, id, sizeof s_pttid);
+			line(s_pttid, 119, 1, COLOR_INFO, SLOT_PTTID);
+		}
+	}
 	if (same(big, s_big) && same(small[0], s_small[0]) && same(small[1], s_small[1]))
 		return false;
 	copy(s_big, big, sizeof s_big);
@@ -415,9 +474,9 @@ static void draw_main(void)
 	bool text = s_rec.below == BELOW_TEXT && !s_none;
 	bool empty = !s_small[0][0] && !s_small[1][0];
 
-	line(s_big, empty ? 44 : 30, 4, COLOR_TEXT, SLOT_NAME);
-	line(s_small[0], text ? 70 : 74, text ? 2 : 1, text ? COLOR_TEXT : COLOR_DIM, SLOT_SMALL);
-	line(s_small[1], 88, 2, COLOR_TEXT, SLOT_SMALL2);
+	line(s_big, empty ? 40 : text ? 24 : 30, 4, COLOR_TEXT, SLOT_NAME);
+	line(s_small[0], text ? 62 : 72, text ? 2 : 1, text ? COLOR_TEXT : COLOR_DIM, SLOT_SMALL);
+	line(s_small[1], 80, 2, COLOR_TEXT, SLOT_SMALL2);
 }
 
 static void to_main(void)
@@ -436,6 +495,8 @@ static void to_main(void)
 static void enter(void)
 {
 	s_store = (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, 1);
+	read_pttid();
+	s_id_ms = 0;
 	s_dirty = false;
 	s_wrong = 0;
 	s_wait_ms = s_idle_ms = 0;
@@ -680,7 +741,7 @@ static AppsResult_t tick(bool full)
 	}
 	if (full) {
 		wipe("");
-		s_big[0] = s_small[0][0] = s_small[1][0] = 0;
+		s_big[0] = s_small[0][0] = s_small[1][0] = s_pttid[0] = 0;
 		s_state = -1;
 	}
 	s_look_ms = (uint16_t)(s_look_ms + APP_TICK_MS);
@@ -688,6 +749,10 @@ static AppsResult_t tick(bool full)
 		if (s_look_ms >= 500u) {
 			s_look_ms = 0;
 			hold();
+			if ((s_id_ms = (uint16_t)(s_id_ms + 500u)) >= 5000u) {
+				s_id_ms = 0;
+				read_pttid();
+			}
 		}
 		if (look() || full)
 			draw_main();
@@ -695,7 +760,7 @@ static AppsResult_t tick(bool full)
 	}
 	if (state != s_state) {
 		s_state = state;
-		line(state == 2 ? "SENDING" : state == 1 ? "RECEIVING" : "", 108, 2, state == 2 ? COLOR_WARN : COLOR_RX, SLOT_STATE);
+		line(state == 2 ? "SENDING" : state == 1 ? "RECEIVING" : "", 100, 2, state == 2 ? COLOR_WARN : COLOR_RX, SLOT_STATE);
 	}
 	return APPS_STAY;
 }
