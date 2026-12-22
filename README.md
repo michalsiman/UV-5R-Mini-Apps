@@ -22,6 +22,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [LEVEL](level) | signal levels, to compare antennas | Tools |
 | [LOCKEE](lockee) | a radio locked to a few channels (children, a company, an event): channels and PTT only, a PIN for the owner; a home screen | Tools |
 | [MDC ID](mdcid) | MDC1200 unit numbers; receive only | Digital |
+| [MEENER](meener) | a platform game: ten rooms of a mine, lamps to take, air that runs out; PTT jumps and does not transmit. Not yet tried on a radio | Games |
 | [METRONOME](metronome) | 30 to 240 beats a minute | Tools |
 | [MINES](mines) | a game | Games |
 | [NEAR RPTRS](nearby) | Find and scan nearby FM repeaters with Bluetooth and the [Android companion](https://mini5r.repeater-scores.app/#phone). | Listen |
