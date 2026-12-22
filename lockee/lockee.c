@@ -12,8 +12,8 @@
  * Keys: UP / DOWN the next channel in the range (empty memories skipped), PTT transmits on the channel shown, MENU
  * asks for the PIN; the volume is the knob's. The radio's own key lock (* held) works as everywhere: only PTT
  * then. In the settings UP / DOWN choose, digits type a channel, MENU changes, EXIT locks. BELOW NAME: nothing, the
- * channel's number, or LINE 1 and LINE 2, the owner's text typed here as on a phone. The channel's PTT-ID code, when
- * it sends one, is always on the bottom line. ABOUT there (the
+ * channel's number, or LINE 1 and LINE 2, the owner's text typed here as on a phone. The bottom line has our PTT-ID
+ * while transmitting and the other station's while it is heard (MenuFeature_t revision 2, a newer system). ABOUT there (the
  * owner's only) says how it behaves, what to do with a forgotten PIN, and its limits. Wrong PIN three times: a
  * minute's wait. The settings lock themselves after a minute alone. */
 #include "app/userapp.h"
@@ -224,8 +224,8 @@ static void hold(void)
 		s_none = false;
 }
 
-/* ---- PTT-ID: the DTMF code the radio sends with PTT (app.c ptt_id_start), shown on the bottom line whenever it is
- * on. It is sent when the channel asks for it (channel byte 13: bit 0 at the start, bit 1 at the end) and the ANI
+/* ---- PTT-ID on the bottom line: ours while transmitting, if the radio sends one (app.c ptt_id_start), and the other
+ * station's while it is heard, for the system's hang time after (3 to 10 s); else nothing. Ours is sent when the channel asks for it (channel byte 13: bit 0 at the start, bit 1 at the end) and the ANI
  * block lets it (external 0xA000 byte 6, the same bits); the codes are at 0xA180 (start) and 0xA190 (end), 0-15
  * each (0-9, A-D, *, #), 0xFF ends (store/settings.h). Read again every few seconds: the web page or CHIRP can change
  * them. */
@@ -235,6 +235,9 @@ static void hold(void)
 static uint8_t  s_ani6, s_code[2][16];
 static uint16_t s_id_ms;
 static char     s_pttid[22];
+#if defined(MENU_FEATURE_REV) && MENU_FEATURE_REV >= 2
+static const MenuFeature_t *s_heard;     /* a system that gives the DTMF heard (MenuFeature_t revision 2), or 0 */
+#endif
 
 static void read_pttid(void)
 {
@@ -246,7 +249,8 @@ static void read_pttid(void)
 	EXTFLASH_Read(FLASH_DN_CODE, s_code[1], sizeof s_code[1]);
 }
 
-/* "PTT ID 123", the start's code (the end's if only that is sent), or "" */
+/* the bottom line: "TX ID 123" while we transmit with a PTT-ID (the start's code, the end's if only that is sent),
+ * "RX ID 456" while the DTMF heard lasts, else "" */
 static void pttid_text(char *t)
 {
 	static const char DIGITS[] = "0123456789ABCD*#";
@@ -255,12 +259,24 @@ static void pttid_text(char *t)
 	char *o;
 
 	t[0] = 0;
-	if (!on || s_none || s_code[w][0] > 15u)
+	if (s_none)
 		return;
-	o = Put(t, "PTT ID ");
-	for (unsigned i = 0; i < 14u && s_code[w][i] <= 15u; i++)
-		*o++ = DIGITS[s_code[w][i]];
-	*o = 0;
+	if (RADIO_State() == RADIO_TX) {
+		if (!on || s_code[w][0] > 15u)
+			return;
+		o = Put(t, "TX ID ");
+		for (unsigned i = 0; i < 14u && s_code[w][i] <= 15u; i++)
+			*o++ = DIGITS[s_code[w][i]];
+		*o = 0;
+		return;
+	}
+#if defined(MENU_FEATURE_REV) && MENU_FEATURE_REV >= 2
+	if (s_heard && s_heard->dtmf) {
+		const char *h = s_heard->dtmf();
+		if (h && h[0])
+			copy(Put(t, "RX ID "), h, 16);
+	}
+#endif
 }
 
 /* ---- the screens */
@@ -322,15 +338,15 @@ static const char *const ABOUT[] = {
 	" * DELETES",
 	"",
 	"*PTT ID",
-	"WHEN THE CHANNEL",
-	" SENDS ONE, ITS CODE",
-	" IS ON THE BOTTOM",
-	" LINE, ALWAYS",
-	"SET IT ON THE WEB",
-	" PAGE OR IN CHIRP",
-	"",
-	"",
-	"",
+	"BOTTOM LINE:",
+	"TX ID: OURS, WHILE",
+	" SENDING, IF THE",
+	" CHANNEL SENDS ONE",
+	"RX ID: THE OTHER",
+	" STATION'S, A FEW",
+	" SECONDS AFTER IT",
+	" (A NEWER SYSTEM)",
+	"SET IT IN CHIRP",
 	"*MISTAKES",
 	"GITHUB ISSUES:",
 	"MICHALSIMAN/",
@@ -451,14 +467,6 @@ static bool look(void)
 		else
 			copy(big, num, sizeof big);
 	}
-	{
-		char id[22];
-		pttid_text(id);
-		if (!same(id, s_pttid)) {
-			copy(s_pttid, id, sizeof s_pttid);
-			line(s_pttid, 119, 1, COLOR_INFO, SLOT_PTTID);
-		}
-	}
 	if (same(big, s_big) && same(small[0], s_small[0]) && same(small[1], s_small[1]))
 		return false;
 	copy(s_big, big, sizeof s_big);
@@ -497,6 +505,9 @@ static void enter(void)
 	s_store = (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, 1);
 	read_pttid();
 	s_id_ms = 0;
+#if defined(MENU_FEATURE_REV) && MENU_FEATURE_REV >= 2
+	s_heard = (const MenuFeature_t *)SYS_Feature(SYS_FEATURE_MENU, 2);
+#endif
 	s_dirty = false;
 	s_wrong = 0;
 	s_wait_ms = s_idle_ms = 0;
@@ -761,6 +772,14 @@ static AppsResult_t tick(bool full)
 	if (state != s_state) {
 		s_state = state;
 		line(state == 2 ? "SENDING" : state == 1 ? "RECEIVING" : "", 100, 2, state == 2 ? COLOR_WARN : COLOR_RX, SLOT_STATE);
+	}
+	{
+		char id[22];
+		pttid_text(id);                  /* every tick: the codes come in while it is heard */
+		if (!same(id, s_pttid)) {
+			copy(s_pttid, id, sizeof s_pttid);
+			line(s_pttid, 119, 1, id[0] == 'T' ? COLOR_WARN : COLOR_INFO, SLOT_PTTID);
+		}
 	}
 	return APPS_STAY;
 }
