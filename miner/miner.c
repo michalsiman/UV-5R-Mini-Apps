@@ -1,7 +1,7 @@
 // MINER: ten rooms of a mine. Take every lamp, dodge what moves, reach the door before the air runs out.
 
-/* A platform game in the manner of the home computer classics of 1983. The rooms, their names, the pictures and the
- * code are our own; the tune is Grieg's (In the Hall of the Mountain King, 1875).
+/* A platform game in the manner of the home computer classics of 1983. The rooms, their names, the pictures, the
+ * tune and the code are our own.
  *
  * The keypad gives one key at a time (driver/keyboard.c), so a jump key pressed while 4 or 6 is held would hide it or be
  * hidden by it. PTT is a contact of its own: it is claimed (app/input.h) for as long as the app is open and jumps
@@ -12,7 +12,7 @@
  * rectangle that changed: no flicker and no picture in RAM. */
 #include "app/userapp.h"
 
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.22"
 #define APP_NEEDS   "SYS_FEATURE_INPUT"
@@ -72,7 +72,7 @@ static const Room_t ROOM[ROOMS] = {
 	    { C_PLAT, 0, 11, 6 }, { C_PLAT, 24, 11, 8 }, { C_PLAT, 8, 7, 14 }, { C_SPIKE, 12, 22, 2 }, { C_SPIKE, 14, 6, 1 } },
 	  { { 30, 17 }, { 1, 9 }, { 17, 5 }, { 30, 9 }, { 13, 13 } },
 	  { { G_CART, 0, 60, 88, 60, 52 } } },
-	{ "COLD STORE", 80, 1, 23, 0, 29, 7, CYAN, BLUE, WHITE,
+	{ "PONY STABLE", 80, 1, 23, 0, 29, 7, BROWN, STONE, YELLOW,
 	  { { C_PLAT, 0, 23, 32 }, { C_PLAT, 3, 19, 6 }, { C_CRUMB, 11, 19, 6 }, { C_PLAT, 19, 19, 5 }, { C_PLAT, 27, 19, 5 },
 	    { C_PLAT, 24, 15, 5 }, { C_BELTL, 10, 15, 11 }, { C_PLAT, 1, 15, 6 }, { C_PLAT, 0, 11, 4 }, { C_CRUMB, 7, 11, 4 },
 	    { C_PLAT, 13, 11, 7 }, { C_PLAT, 22, 11, 4 }, { C_PLAT, 27, 7, 5 }, { C_PLAT, 7, 7, 13 }, { C_HANG, 15, 16, 1 },
@@ -471,7 +471,7 @@ static uint16_t room_pixel(const Game_t *g, int x, int y)
 	}
 	if (!(TILE[c] << (sy * 4 + sx) & 0x8000u))
 		return BLACK;
-	return c == C_PLAT ? s_r->plat : c == C_WALL ? s_r->wall : c == C_SPIKE ? GREEN : CYAN;
+	return c == C_PLAT ? s_r->plat : c == C_WALL ? s_r->wall : c == C_SPIKE ? GREEN : STONE;
 }
 
 static void draw(int x, int y, int w, int h)   /* room pixels; what is outside is cut off */
@@ -525,8 +525,8 @@ static int8_t   s_dir;
 static uint8_t  s_dir_age;
 static bool     s_dirty, s_redraw;
 
-/* The Mountain King's theme, eighths; in half tones from B4 */
-static const int8_t TUNE[32] = { 0, 2, 3, 5, 7, 3, 7, 7, 6, 2, 6, 6, 5, 1, 5, 5, 0, 2, 3, 5, 7, 3, 7, 12, 10, 7, 3, 7, 10, 10, 10, -1 };
+/* The tune, our own: eighths, in half tones from B4; -1 is a rest */
+static const int8_t TUNE[32] = { 5, -1, 8, 5, 10, -1, 8, 5, 3, -1, 6, 3, 8, -1, 6, 3, 1, 5, 8, 5, 12, -1, 10, 8, 10, 8, 5, 3, 5, -1, -1, -1 };
 static const uint16_t PITCH[13] = { 494, 523, 554, 587, 622, 659, 698, 740, 784, 831, 880, 932, 988 };
 
 enum { FX_NONE, FX_JUMP, FX_ITEM, FX_DEAD, FX_CLEAR };
