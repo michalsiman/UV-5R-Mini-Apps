@@ -12,6 +12,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [AES TEXT](aestext) | **Research only, for a dummy load.** Encrypted text in servers and channels | Digital |
 | [ANTENNA](antenna) | antenna lengths for a frequency | Tools |
 | [BITCHAT](bitchat) | the [Bitchat](https://github.com/permissionlesstech/bitchat) mesh over Bluetooth: public and private chats | Bluetooth |
+| [BOULDER](boulder) | **Not yet tried on a radio.** A digging puzzle: falling stones, crystals to collect, random caves | Games |
 | [BREAKOUT](breakout) | a game | Games |
 | [CALC](calc) | a calculator | Tools |
 | [CW BEACON](cwbeacon) | a line of Morse, once or every few minutes | Digital |
