@@ -12,7 +12,7 @@
  * rectangle that changed: no flicker and no picture in RAM. */
 #include "app/userapp.h"
 
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.22"
 #define APP_NEEDS   "SYS_FEATURE_INPUT"
@@ -33,6 +33,7 @@
 #define CRUMB_AT  16                        /* s_map: from here on a crumbling cell, its number in Game_t crumb */
 #define CRUMB_OUT 14                        /* steps on it until it is gone */
 #define FALL_MAX  36                        /* pixels: a longer fall ends it (two storeys are 32) */
+#define GRAZE     3                         /* pixels: a guard this far over his edge only brushes him */
 #define EXTRA_AT  10000u                    /* points for another life */
 
 enum { C_AIR, C_PLAT, C_WALL, C_BELTL, C_BELTR, C_SPIKE, C_HANG, C_CRUMB, C_PILLAR };   /* C_PILLAR: a wall downwards */
@@ -71,7 +72,7 @@ static const Room_t ROOM[ROOMS] = {
 	  { { C_PLAT, 0, 23, 32 }, { C_PLAT, 20, 19, 12 }, { C_PLAT, 4, 15, 7 }, { C_CRUMB, 11, 15, 4 }, { C_PLAT, 15, 15, 9 },
 	    { C_PLAT, 0, 11, 6 }, { C_PLAT, 24, 11, 8 }, { C_PLAT, 8, 7, 14 }, { C_SPIKE, 12, 22, 2 }, { C_SPIKE, 14, 6, 1 } },
 	  { { 30, 17 }, { 1, 9 }, { 17, 5 }, { 30, 9 }, { 13, 13 } },
-	  { { G_CART, 0, 60, 88, 60, 52 } } },
+	  { { G_CART, SLOW, 64, 80, 64, 52 } } },
 	{ "PONY STABLE", 80, 1, 23, 0, 29, 7, BROWN, STONE, YELLOW,
 	  { { C_PLAT, 0, 23, 32 }, { C_PLAT, 3, 19, 6 }, { C_CRUMB, 11, 19, 6 }, { C_PLAT, 19, 19, 5 }, { C_PLAT, 27, 19, 5 },
 	    { C_PLAT, 24, 15, 5 }, { C_BELTL, 10, 15, 11 }, { C_PLAT, 1, 15, 6 }, { C_PLAT, 0, 11, 4 }, { C_CRUMB, 7, 11, 4 },
@@ -284,34 +285,27 @@ static uint8_t mob_row(const Game_t *g, int i, int row)
 	return !(s_r->mob[i].flags & VERT) && g->md[i] < 0 ? mirror(b) : b;
 }
 
-/* a guard's pixels on the miner's */
+/* a guard on the miner: their 8 x 8 and 8 x 10 rectangles, with GRAZE pixels forgiven on every side */
 static bool caught(const Game_t *g)
 {
 	for (int i = 0; i < MAX_GUARD; i++) {
-		int x, y, d;
+		int x, y;
 		if (!s_r->mob[i].hi)
 			continue;
 		mob_at(g, i, &x, &y);
-		d = x - g->x;
-		if (d <= -8 || d >= 8 || y - g->y >= MAN_H || g->y - y >= 8)
-			continue;
-		for (int r = 0; r < 8; r++) {
-			int mr = y + r - g->y;
-			unsigned b = mob_row(g, i, r);
-			if (mr >= 0 && mr < MAN_H && (man_row(g, mr) & (d >= 0 ? b >> d : b << -d) & 0xFFu))
-				return true;
-		}
+		if (x - g->x < 8 - GRAZE && g->x - x < 8 - GRAZE && y - g->y < MAN_H - GRAZE && g->y - y < 8 - GRAZE)
+			return true;
 	}
 	return false;
 }
 
-/* spikes: the inner part of the body, so that brushing one's edge is forgiven */
+/* spikes: only the middle of the body, and two pixels deep, so that brushing a bush or a stone is forgiven */
 static bool stung(const Game_t *g)
 {
-	for (int cy = (g->y + 1) >> 2; cy <= (g->y + MAN_H - 1) >> 2; cy++)
-		for (int cx = (g->x + 2) >> 2; cx <= (g->x + 5) >> 2; cx++) {
+	for (int cy = g->y >> 2; cy <= (g->y + MAN_H - 1) >> 2; cy++)
+		for (int cx = (g->x + 3) >> 2; cx <= (g->x + 4) >> 2; cx++) {
 			uint8_t c = cell(g, cx, cy);
-			if (c == C_SPIKE || c == C_HANG)
+			if ((c == C_SPIKE && g->y + MAN_H - 1 >= cy * CELL + 2) || (c == C_HANG && g->y <= cy * CELL + 1))
 				return true;
 		}
 	return false;
@@ -814,7 +808,7 @@ static void play_step(void)
 	for (int i = 0; i < MAX_ITEM; i++)
 		if (((old.items ^ s_g.items) >> i & 1u) || ((s_g.items >> i & 1u) && !(s_g.t & 7)))
 			draw(s_r->item[i][0] * CELL, s_r->item[i][1] * CELL, 6, 7);
-	if (!s_g.items && !(s_g.t & 7))
+	if (!s_g.items && (old.items || !(s_g.t & 7)))
 		draw(s_r->ex * CELL, s_r->ey * CELL - 12, 8, 12);
 	if (!old.air)                           /* what he stood on may have crumbled */
 		draw((old.x + 1) & ~3, old.y + MAN_H, 3 * CELL, CELL);
