@@ -6,7 +6,8 @@
  * ends the try; what stands still over him is held up by him.
  *   stone     falls, rolls, can be pushed sideways
  *   clay      a brown ball: like a stone, but it breaks into earth when it lands
- *   spark     runs through the tunnels, turns where it hits something; a fall on it leaves a crystal
+ *   spark     from cave SPARK_LEVEL on: drifts through the hollows and turns where it hits something. It seldom goes
+ *             into a tunnel the digger made, or for the digger; walking into it is deadly. A fall on it leaves a crystal
  *   battery   one more blast. A blast (5) clears one square in front of the digger: stone, clay, wall or spark
  *
  * A cave is made from one number (the seed): the same number is the same cave, so a try can be repeated. The maker
@@ -19,7 +20,7 @@
 #include "app/app.h"
 #include "app/keys.h"
 
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 #define APP_QUIET   1
@@ -34,11 +35,15 @@
 #define REPEAT_MS 230u                   /* a key held this long walks on; a shorter press is one square */
 #define SAVE_KEY  0x4B525931u            /* "KRY1" */
 #define LIVES_MAX 9
+#define SPARK_LEVEL 4u                   /* the first cave with a spark */
+#define SPARK_STEPS 4u                   /* a spark moves in one step of so many */
+#define SPARK_SHY   8u                   /* one time in so many it goes into a dug square, or for the digger */
 
 /* a square: what it is, and flags */
 enum { EMPTY, EARTH, STEEL, WALL, STONE, CLAY, CRYSTAL, BATTERY, SPARK, HATCH, HERO, DEAD };
 #define KIND  0x0Fu
 #define FALLS 0x10u                      /* it fell in the last step */
+#define DUG   0x10u                      /* the same bit on EMPTY, and on a spark there: the digger made this square */
 #define DONE  0x20u                      /* moved in this step already; in the maker: can be reached */
 #define DIR_SHIFT 6                      /* a spark's direction, 0-3 */
 
@@ -87,7 +92,7 @@ static bool heavy(unsigned k) { return k == STONE || k == CLAY || k == CRYSTAL; 
 /* The stones, the crystals and the sparks, one step. From the bottom up, so that a pile falls together. */
 static void physics(void)
 {
-	bool sparks = !(g.steps & 1u);
+	bool sparks = g.steps % SPARK_STEPS == 0u;
 
 	for (int i = CW * (CH - 1) - 1; i >= CW; i--) {
 		uint8_t  v = g.c[i];
@@ -131,12 +136,14 @@ static void physics(void)
 			for (int n = 0; n < 4; n++) {
 				int to = i + STEP_TO[try[n]];
 
+				if ((kind(to) == HERO || g.c[to] == (EMPTY | DUG)) && rnd(SPARK_SHY))
+					continue;
 				if (kind(to) == HERO) {
 					g.c[to] = DEAD;
 					g.dead = 1;
 				} else if (kind(to) == EMPTY) {
-					g.c[i] = EMPTY;
-					g.c[to] = (uint8_t)(SPARK | try[n] << DIR_SHIFT | (to < i ? DONE : 0u));
+					g.c[i] = (uint8_t)(EMPTY | (v & DUG));
+					g.c[to] = (uint8_t)(SPARK | (g.c[to] & DUG) | try[n] << DIR_SHIFT | (to < i ? DONE : 0u));
 				} else
 					continue;
 				break;
@@ -147,7 +154,7 @@ static void physics(void)
 
 static void hero_to(int to)
 {
-	g.c[g.at] = EMPTY;
+	g.c[g.at] = EMPTY | DUG;
 	g.at = (uint16_t)to;
 	g.c[to] = HERO;
 }
@@ -212,7 +219,7 @@ static void blast(void)
 	if (!g.blasts || (k != STONE && k != CLAY && k != WALL && k != SPARK))
 		return;
 	g.blasts--;
-	g.c[to] = EMPTY;
+	g.c[to] = EMPTY | DUG;
 	g.noise = NOISE_BLAST;
 }
 
@@ -322,7 +329,8 @@ static bool make(uint32_t seed, unsigned level)
 		physics();
 	for (int i = 0; i < CW * CH; i++)
 		g.c[i] &= KIND;
-	put_on(SPARK, EMPTY, level > 7u ? 7u : level);
+	if (level >= SPARK_LEVEL)
+		put_on(SPARK, EMPTY, level > SPARK_LEVEL + 5u ? 6u : level - SPARK_LEVEL + 1u);
 	/* what can be reached without moving a stone */
 	g.c[g.at] |= DONE;
 	while (more) {
@@ -424,17 +432,21 @@ static unsigned looks(int i)
 	return k;
 }
 
-/* The part of the cave on the screen: it jumps ahead when the digger comes near the edge of it. */
+static int near_to(int from, int at, int view, int size)
+{
+	int lo = at - view / 2 - 1, hi = lo + 2;     /* the digger may be a square off the middle */
+	int to = from < lo ? lo : from > hi ? hi : from;
+
+	return to < 0 ? 0 : to > size - view ? size - view : to;
+}
+
+/* The part of the cave on the screen: it follows the digger, a square at a time, and stops at the cave's edges. */
 static void look_at(bool centre)
 {
-	int x = g.at % CW, y = g.at / CW, cx = s_cx, cy = s_cy;
+	int x = g.at % CW, y = g.at / CW;
 
-	if (centre || x < cx + 3 || x > cx + VW - 4)
-		cx = centre ? x - VW / 2 : x < cx + 3 ? x - VW + 6 : x - 5;
-	if (centre || y < cy + 3 || y > cy + VH - 4)
-		cy = centre ? y - VH / 2 : y < cy + 3 ? y - VH + 6 : y - 5;
-	s_cx = (uint8_t)(cx < 0 ? 0 : cx > CW - VW ? CW - VW : cx);
-	s_cy = (uint8_t)(cy < 0 ? 0 : cy > CH - VH ? CH - VH : cy);
+	s_cx = (uint8_t)near_to(centre ? x - VW / 2 : s_cx, x, VW, CW);
+	s_cy = (uint8_t)near_to(centre ? y - VH / 2 : s_cy, y, VH, CH);
 }
 
 static void draw_cave(void)

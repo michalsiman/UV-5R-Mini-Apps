@@ -18,7 +18,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [DMR](dmr) | **Experimental, not yet tried on a radio.** Both time slots: colour code, talkgroup, who talks, and the voice; text messages and trunked systems; receive only; needs the receive-audio wire | Listen |
 | [DODGE](dodge) | a game | Games |
 | [GLASS](glass) | hundreds of MHz on one screen; receive only | Listen |
-| [KRYSTAL](krystal) | **Not yet tried on a radio.** A digging puzzle: falling stones, crystals to collect, random caves | Games |
+| [KRYSTAL](krystal) | A digging puzzle: falling stones, crystals to collect, random caves | Games |
 | [LEVEL](level) | signal levels, to compare antennas | Tools |
 | [LOCKEE](lockee) | a radio locked to a few channels (children, a company, an event): channels and PTT only, a PIN for the owner; a home screen | Tools |
 | [MDC ID](mdcid) | MDC1200 unit numbers; receive only | Digital |
