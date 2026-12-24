@@ -1,13 +1,13 @@
 {
   "name": "KRYSTAL",
   "title": "Krystal",
-  "version": "1.0",
+  "version": "1.1",
   "author": "@michalsiman",
   "category": "Games",
-  "description": "Dig through a cave, collect the quartz crystals and get out by the hatch. Stones fall when you take the earth from under them; clay balls break where they land; sparks run through the tunnels. Two blasts for a dead end. Every cave is random and gets harder; the best score and the cave you are in are kept. 2 4 6 8 walk, 5 blasts.",
+  "description": "Dig through a cave, collect the quartz crystals and get out by the hatch. Stones fall when you take the earth from under them; clay balls break where they land; from the fourth cave on, sparks drift through the hollows. Two blasts for a dead end. Every cave is random and gets harder; the best score and the cave you are in are kept. 2 4 6 8 walk, 5 blasts.",
   "system": "1.0.18",
   "source": "krystal.c",
   "picture": "krystal.png",
-  "news": "1.0: first version. Tried on a PC only, not yet on a radio.",
+  "news": "1.1: sparks only from the fourth cave on; they are slower and seldom follow the digger. The picture follows the digger square by square. 1.0: first version.",
   "quiet": true
 }
