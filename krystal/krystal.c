@@ -14,13 +14,15 @@
  * lets the stones settle, then checks that the hatch and enough crystals can be reached around stones and walls. That
  * is no proof that it can be finished (stones move), so a lost try offers another cave (0).
  *
+ * It opens with an intro of about two seconds, drawn from the same pictures; any key ends it.
+ *
  * The game moves in steps of STEP_MS. The cave is CW x CH squares, the screen shows VW x VH of them. The best score,
  * the cave and the sound setting are kept (app/appdata.h) when the system can. */
 #include "app/userapp.h"
 #include "app/app.h"
 #include "app/keys.h"
 
-#define APP_VERSION "1.1"
+#define APP_VERSION "1.2"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.18"
 #define APP_QUIET   1
@@ -69,7 +71,7 @@ typedef struct {
 	uint8_t  level, lives, silent, spare;   /* level 0: no game to go on with */
 } Rec_t;
 
-enum { ST_TITLE, ST_MAKE, ST_PLAY, ST_PAUSE, ST_LOST, ST_WON, ST_OVER };
+enum { ST_TITLE, ST_MAKE, ST_PLAY, ST_PAUSE, ST_LOST, ST_WON, ST_OVER, ST_INTRO };
 
 static Cave_t   g;
 static Rec_t    s_rec;
@@ -77,7 +79,8 @@ static uint8_t  s_shown[VW * VH];        /* the picture on each square of the sc
 static uint8_t  s_st, s_cx, s_cy, s_want, s_make, s_save_try;
 static bool     s_all, s_line, s_newbest;
 static uint16_t s_bonus;
-static uint32_t s_next, s_pressed, s_save_at;
+static uint32_t s_next, s_pressed, s_save_at, s_intro_at;
+static uint8_t  s_intro_row, s_intro_col, s_intro_hits, s_intro_gems;
 
 /* ------------------------------------------------------------------------------------------------ the cave */
 static uint32_t rnd(uint32_t n)
@@ -526,6 +529,135 @@ static void title(void)
 		UI_PrintString("5 START", 1, 106, COLOR_WARN, COLOR_BG, 1);
 }
 
+static void go(unsigned st)
+{
+	s_st = (uint8_t)st;
+	s_line = true;
+	s_want = NODIR;
+}
+
+static void beep(uint16_t hz, uint16_t ms)
+{
+	if (!s_rec.silent)
+		RADIO_Beep(hz, ms);
+}
+
+/* ------------------------------------------------------------------------------------------------ the intro */
+/* The digger runs through the rock and a hall opens behind him (rows HALL to HALL + 4), the seven letters fall into it
+ * one after another, a shine runs over them and crystals light up on the floor. Times in ms from the start. */
+#define HALL       5
+#define HALL_H     32                    /* pixels for the letters; the floor row is below */
+#define LETTERS    7
+#define LETTER_W   18
+#define COLUMN_MS  42u                   /* the digger's way past one square */
+#define FALL_AT(i) (330u + 105u * (unsigned)(i))
+#define FALL_MS    220u
+#define SHINE_AT   1300u
+#define INTRO_MS   2150u
+
+static const uint8_t LETTER[LETTERS][7] = {     /* 5 x 7, bit 4 is the left */
+	{ 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 },   /* K */
+	{ 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 },   /* R */
+	{ 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04 },   /* Y */
+	{ 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E },   /* S */
+	{ 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 },   /* T */
+	{ 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 },   /* A */
+	{ 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F },   /* L */
+};
+
+static bool lit(int i, int x, int y)
+{
+	return x >= 0 && y >= 0 && x < 15 && y < 21 && (LETTER[i][y / 3] >> (4 - x / 3) & 1);
+}
+
+/* Letter i with its top at row y of the hall, its whole column in one go, so nothing flickers. shine: the place of a
+ * white band that runs down to the left, in pixels of the screen. */
+static void letter(int i, int y, int shine)
+{
+	int left = 1 + i * LETTER_W;
+
+	ST7735S_SetWindow((uint8_t)left, HALL * TILE, LETTER_W, HALL_H);
+	for (int r = 0; r < HALL_H; r++)
+		for (int c = 0; c < LETTER_W; c++) {
+			int ly = r - y, at = left + c + r - shine;
+			uint16_t color = COLOR_BG;
+
+			if (lit(i, c, ly)) {
+				if ((at >= 0 && at < 18) || !lit(i, c - 1, ly) || !lit(i, c, ly - 1))
+					color = RGB565(255, 255, 255);
+				else
+					color = RGB565(110 - 5 * ly, 235 - 7 * ly, 255 - 2 * ly);
+			} else if (lit(i, c - 1, ly - 1))
+				color = RGB565(16, 40, 96);      /* its shadow */
+			ST7735S_PushPixel(color);
+		}
+	ST7735S_End();
+}
+
+static unsigned rock(int x, int y)
+{
+	unsigned n = (unsigned)(x * 7 + y * 13 + x * y * 5) % 23u;
+
+	return n == 3u || n == 11u ? STONE : n == 7u ? CLAY : n == 17u ? CRYSTAL : EARTH;
+}
+
+static void intro_start(void)
+{
+	s_intro_row = s_intro_col = s_intro_hits = s_intro_gems = 0;
+	go(ST_INTRO);
+}
+
+static void intro(void)
+{
+	static const uint16_t NOTES[LETTERS] = { 523, 587, 659, 784, 880, 1047, 1319 };
+	uint32_t t;
+
+	if (s_intro_row < VW) {                      /* the rock first, two rows a tick */
+		for (int n = 0; n < 2; n++, s_intro_row++)
+			for (int x = 0; x < VW; x++)
+				picture(rock(x, s_intro_row), x * TILE, s_intro_row * TILE);
+		s_intro_at = s_next = gAppsUptimeMs;
+		return;
+	}
+	if ((int32_t)(gAppsUptimeMs - s_next) < 0)
+		return;
+	s_next = gAppsUptimeMs + 30u;
+	t = gAppsUptimeMs - s_intro_at;
+	if (t >= INTRO_MS) {
+		go(ST_TITLE);
+		s_all = true;
+		return;
+	}
+	while (s_intro_col <= VW && t >= s_intro_col * COLUMN_MS) {
+		int x = s_intro_col++;
+
+		if (x > 0)
+			picture(EMPTY, (x - 1) * TILE, (HALL + 4) * TILE);
+		if (x < VW) {
+			ST7735S_FillRect((uint8_t)(x * TILE), HALL * TILE, TILE, HALL_H, COLOR_BG);
+			picture(x & 1 ? P_RIGHT2 : HERO, x * TILE, (HALL + 4) * TILE);
+		}
+	}
+	for (int i = 0; i < LETTERS; i++) {
+		uint32_t f = t - FALL_AT(i);
+		bool down = s_intro_hits >> i & 1;
+
+		if (t < FALL_AT(i) || (down && t < SHINE_AT))
+			continue;
+		if (f < FALL_MS)
+			letter(i, (int)(f * f * 30u / (FALL_MS * FALL_MS)) - 21, -99);
+		else {
+			letter(i, 9, t < SHINE_AT ? -99 : (int)((t - SHINE_AT) / 3u) - 18);
+			if (!down) {
+				s_intro_hits |= (uint8_t)(1u << i);
+				beep(NOTES[i], 60);
+			}
+		}
+	}
+	while (s_intro_gems < VW / 2 && t >= SHINE_AT + s_intro_gems * 50u)
+		picture(CRYSTAL, s_intro_gems++ * 2 * TILE + TILE / 2, (HALL + 4) * TILE);
+}
+
 /* ------------------------------------------------------------------------------------------------ the game */
 static const StorageFeature_t *store(void)
 {
@@ -549,13 +681,6 @@ static void save_now(void)
 	s_save_at = gAppsUptimeMs + 5500u;
 	if (!st || st->save(SAVE_KEY, &s_rec, sizeof s_rec) == sizeof s_rec)
 		s_save_try = 0;
-}
-
-static void go(unsigned st)
-{
-	s_st = (uint8_t)st;
-	s_line = true;
-	s_want = NODIR;
 }
 
 static void other_seed(void)
@@ -594,12 +719,6 @@ static void points(uint32_t n)
 		s_newbest = true;
 	}
 	s_line = true;
-}
-
-static void beep(uint16_t hz, uint16_t ms)
-{
-	if (!s_rec.silent)
-		RADIO_Beep(hz, ms);
 }
 
 static void lost(void)
@@ -657,8 +776,8 @@ static void enter(void)
 		memset(&s_rec, 0, sizeof s_rec);
 	s_save_try = 0;
 	s_newbest = false;
-	go(ST_TITLE);
-	s_all = true;
+	s_all = false;
+	intro_start();
 }
 
 static void leave(void)
@@ -672,6 +791,11 @@ static AppsResult_t key(KEY_Code_t k)
 
 	if (k == KEY_ACT_EXIT)
 		return APPS_EXIT;
+	if (s_st == ST_INTRO) {                      /* any key: on to the title */
+		go(ST_TITLE);
+		s_all = true;
+		return APPS_STAY;
+	}
 	if (k == KEY_HASH) {
 		s_rec.silent = !s_rec.silent;
 		beep(1000, 40);
@@ -772,7 +896,9 @@ static AppsResult_t tick(bool full)
 {
 	if (full || s_all) {
 		s_all = false;
-		if (s_st == ST_TITLE)
+		if (s_st == ST_INTRO)
+			intro_start();
+		else if (s_st == ST_TITLE)
 			title();
 		else if (s_st != ST_MAKE) {
 			char b[12];
@@ -787,11 +913,13 @@ static AppsResult_t tick(bool full)
 			s_line = true;
 		}
 	}
-	if (s_st == ST_MAKE)
+	if (s_st == ST_INTRO)
+		intro();
+	else if (s_st == ST_MAKE)
 		making();
 	else if (s_st == ST_PLAY)
 		playing();
-	if (s_line && s_st != ST_TITLE && s_st != ST_MAKE) {
+	if (s_line && s_st < ST_INTRO && s_st != ST_TITLE && s_st != ST_MAKE) {
 		s_line = false;
 		bottom();
 	}
