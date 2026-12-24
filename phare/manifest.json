@@ -1,13 +1,13 @@
 {
   "name": "PHARE",
   "title": "Phare",
-  "version": "1.0",
+  "version": "1.1",
   "author": "@michalsiman",
   "category": "Tools",
-  "description": "A small fox hunt for two radios. SERVER hides and keys a CW carrier: one Morse letter and a long dash, every 5 to 60 seconds, with your call sign at the start, at least every 10 minutes and at the end. It stops by itself after 15 minutes to 3 hours, never later. COMPANION hunts: it reads the letter, shows the level in dBm and S units with the best one held, and a bar for each transmission, so a directional antenna finds the way. An ordinary FM radio does not hear the tone.",
+  "description": "A fox hunt for radios with this app, or a game by the rules of radio orienteering (ARDF). SERVER keys a CW carrier with your call sign: SINGLE one letter, RACE one of 2 to 5 foxes (MOE to MO5) taking turns on one frequency, FINISH the beacon MO; with a delayed start, and never over 3 hours. COMPANION reads who sends, shows the level with the best one held for each fox and whose turn is next. A directional antenna finds the way. Ordinary FM radios and the AM receivers of ARDF do not hear the tone.",
   "system": "1.0.25",
   "source": "phare.c",
   "picture": "phare.png",
-  "news": "1.0: first version.",
+  "news": "1.1: RACE, 2 to 5 foxes in turn (MOE, MOI, MOS, MOH, MO5), the FINISH beacon MO, DELAY before the start. 1.0: first version.",
   "warning": "SERVER transmits by itself, up to 3 hours. Licence and call sign needed. Try it into a dummy load first."
 }

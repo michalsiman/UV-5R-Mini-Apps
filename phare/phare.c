@@ -1,9 +1,15 @@
-/* Open-UV5R-Mini: PHARE (a lighthouse), a small fox hunt for two radios.
+/* Open-UV5R-Mini: PHARE (a lighthouse), a small fox hunt for two radios, or radio orienteering (ARDF) for more.
  *
  * SERVER hides: it sends one Morse letter over and over on the selected side's frequency (simplex, a channel's shift is
  * not used), as a real CW carrier keyed on and off, and after it a long dash if wanted, so there is time to turn an
  * antenna. COMPANION hunts: it hears the carrier as a 700 Hz tone, reads the letter from the signal strength and shows
  * how strong the marks are (the gaps do not count). The direction comes from a directional antenna: turn it, compare.
+ *
+ * MODE says what a SERVER is: SINGLE one letter with a pause; RACE one of 2 to 5 foxes on one frequency, MOE, MOI, MOS,
+ * MOH, MO5, each in its own slot in turn; FINISH the beacon at the finish, MO, on a frequency of its own. The foxes keep
+ * step by their own clocks: START on all of them together, then * and # move a clock by a second until the screens
+ * agree. A slot ends 3 s early, which covers the rest. DELAY gives time to hide them. A COMPANION in RACE takes the
+ * step from what it hears: a fox after a silence is a slot's start.
  *
  * The carrier is keyed, not a tone on FM, because the receive side can read it: the signal strength (REG_67) follows a
  * keyed carrier within about 10 ms, while no register is known to follow a tone. An ordinary FM radio hears the noise
@@ -12,45 +18,54 @@
  * What SERVER never does:
  *  - go on longer than MAX TIME, 3 hours at most: it signs off before the end and the carrier is cut at the limit in any
  *    case. Only a person starts it again.
- *  - send without a call sign. "DE CALL" goes out first, at least every 10 minutes (here about 7), and at the end.
+ *  - send without a call sign. "DE CALL" goes out first, at least every 10 minutes, and at the end.
  *  - go on after EXIT, a call, the power switch or a low battery: leave() ends it, it has no background.
  *  - go on the air past the radio's own checks (TX LOCK, calibration, key lock, busy lock): the guarded RF table asks
  *    them before every mark. With POWER HIGH the pause is at least twice as long as what was sent, against heat.
  *
  * Keys, settings: UP / DOWN the row, * and # change it, MENU the next value (CALL: type it, START: go), digits a
- * frequency on FREQ (6, MHz and kHz). SERVER: MENU or EXIT signs off, again: off at once. COMPANION: UP / DOWN tune,
- * # clears the best level and the bars, EXIT back.
+ * frequency on FREQ (6, MHz and kHz). SERVER: MENU or EXIT signs off, again: off at once; RACE: * and # the clock. COMPANION: UP / DOWN tune,
+ * 1 to 5 a fox found (RACE), # clears the best level and the bars, EXIT back.
  *
  * Mistakes: https://github.com/michalsiman/UV-5R-Mini-Apps/issues */
 #include "app/userapp.h"
 #include "app/rf.h"
 #include "radio/morse.h"
 
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.25"
 #define APP_RF      "TX"                 /* the app image must declare guarded RF */
 #define APP_WARN    "SERVER transmits by itself, up to 3 hours. Licence and call sign needed. Try it into a dummy load first."
 
 /* ---- settings */
-#define KEY_REC  0x31454850u             /* "PHE1" */
+#define KEY_REC  0x32454850u             /* "PHE2" */
 #define CALL_MAX 10u
 typedef struct {
-	uint8_t role, letter, every, wpm, dash, high, limit, spare;
+	uint8_t role, letter, every, wpm, dash, high, limit;
+	uint8_t mode, fox, foxes, slot, delay;   /* fox: 0 is MOE; foxes: how many take turns */
 	char    call[CALL_MAX + 2u];
 } Rec_t;
 enum { SERVER, COMPANION };
+enum { SINGLE, RACE, FINISH, MODES };
+#define FOXES 5u
 
 /* no E and T: one dot or one dash is what noise makes, COMPANION does not take them for a beacon */
 static const char    LETTERS[] = "ABCDFGHIJKLMNOPQRSUVWXYZ";
 static const uint8_t EVERY_S[] = { 5, 10, 15, 20, 30, 45, 60 };
 static const uint8_t DASH_S[]  = { 0, 2, 3, 5 };       /* over 1.5 s: the decoder drops it, it is not a T */
 static const uint8_t LIMIT_MIN[] = { 15, 30, 60, 90, 120, 180 };
+static const uint8_t SLOT_S[]  = { 20, 30, 60 };
+static const uint8_t DELAY_MIN[] = { 0, 1, 5, 10, 15, 30, 45, 60 };
+static const char    FOX[]     = "EISH5";              /* after MO: one dot to five */
 #define N(a) (sizeof (a) / sizeof (a)[0])
 #define WPM_MIN 8u
 #define WPM_MAX 15u
 #define LIMIT_MAX_MS (180u * 60000u)     /* 3 hours, whatever a table or a record says */
 #define ID_MS        (7u * 60000u)       /* a call sign when the last is this old: the next chance is under 2 min away */
+#define ID_MAX_MS    (10u * 60000u)
+#define GUARD_MS     3000u               /* a slot ends this much early: the foxes' clocks differ */
+#define FINISH_MS    3000u               /* between two MO */
 #define SIGNOFF_MS   100000u             /* before the end: the longest letter with a call sign, then the last one */
 #define PREP_MS      25u                 /* tuned this long before a mark (it takes 8 to 19) */
 #define MARK_MS      10000u              /* the longest mark the RF table lets through */
@@ -162,10 +177,13 @@ static void load(void)
 	R.wpm = 10;
 	R.dash = 2;
 	R.limit = 2;
+	R.foxes = FOXES;
+	R.slot = 2;
 	if (!s_store || s_store->load(KEY_REC, &r, sizeof r) != sizeof r)
 		return;
 	if (r.role > COMPANION || r.letter >= N(LETTERS) - 1u || r.every >= N(EVERY_S) || r.wpm < WPM_MIN || r.wpm > WPM_MAX ||
-	    r.dash >= N(DASH_S) || r.high > 1u || r.limit >= N(LIMIT_MIN))
+	    r.dash >= N(DASH_S) || r.high > 1u || r.limit >= N(LIMIT_MIN) || r.mode >= MODES || r.foxes < 2u || r.foxes > FOXES ||
+	    r.fox >= r.foxes || r.slot >= N(SLOT_S) || r.delay >= N(DELAY_MIN))
 		return;
 	r.call[CALL_MAX] = 0;
 	R = r;
@@ -175,12 +193,13 @@ static void load(void)
 enum { TX_IDLE, TX_TEXT, TX_GAP, TX_DASH };
 static struct {
 	MorseSend_t ms;
-	char        text[CALL_MAX + 8u];     /* "DE OK1ABC/P F" */
-	uint32_t    start, last, next, id_at, tx_at;
+	char        text[CALL_MAX + 8u];     /* "DE OK1ABC/P MOE" */
+	uint32_t    start, last, next, id_at, tx_at;   /* start: MAX TIME counts from here, after DELAY */
+	uint32_t    sync, done;              /* RACE: when the first slot begins; the slot already used, + 1 */
 	uint16_t    left;                    /* TX_GAP, TX_DASH */
 	uint16_t    sent;
 	uint8_t     h, st;
-	bool        keyed, ready, with_id, had_id, bye, final;
+	bool        keyed, ready, with_id, had_id, bye, final, aired;
 	bool        shown;                   /* the parts of the screen that stay */
 	const char *wait;                    /* why the last try was refused: tried again */
 } T;
@@ -254,21 +273,80 @@ static bool tx_key(bool on)
 	return true;
 }
 
+static uint32_t slot_ms(void) { return SLOT_S[R.slot] * 1000u; }
+static uint32_t cycle_ms(void) { return slot_ms() * R.foxes; }
+
+/* how long a text takes, the gap to a next word in it */
+static uint32_t text_ms(const char *t)
+{
+	MorseSend_t m;                       /* the sender itself, run through at once */
+	uint32_t n = 4u * MORSE_DotMs(R.wpm);
+
+	MORSE_SendStart(&m, t, R.wpm, 0);
+	while (MORSE_SendTick(&m, 60000u) != MORSE_DONE)
+		n += m.left;
+	return n;
+}
+
+/* what goes out next: the call sign, the fox, both */
+static void tx_text(bool id, bool code)
+{
+	char *o = T.text;
+
+	if (id)
+		o = Put(Put(o, "DE "), R.call);
+	if (id && code)
+		*o++ = ' ';
+	if (code && R.mode == SINGLE)
+		*o++ = LETTERS[R.letter];
+	else if (code) {
+		o = Put(o, "MO");
+		if (R.mode == RACE)
+			*o++ = FOX[R.fox];
+	}
+	*o = 0;
+}
+
+/* RACE: the next text of this slot, false: nothing more fits. The last slot before MAX TIME ends with the call sign */
+static bool race_text(uint32_t now, bool first)
+{
+	uint32_t in = (now - T.sync) % slot_ms(), left = slot_ms() - GUARD_MS, code, id;
+	bool last = now - in + cycle_ms() + slot_ms() - T.start > limit_ms();
+
+	left = left > in ? left - in : 0;
+	tx_text(true, false);
+	id = text_ms(T.text);
+	tx_text(false, true);
+	code = text_ms(T.text);
+	T.final = false;
+	if (first && !last && (!T.had_id || now - T.id_at + cycle_ms() + slot_ms() >= ID_MAX_MS)) {
+		T.with_id = true;
+		tx_text(true, true);
+		return left >= id + code;
+	}
+	if (last && left < code + id) {
+		T.final = T.with_id = true;
+		tx_text(true, false);
+		return true;
+	}
+	return left >= code;
+}
+
 static void tx_begin(void)
 {
 	uint32_t now = gAppsUptimeMs;
-	char *o = T.text;
 
-	T.final = T.bye;
-	T.with_id = T.final || !T.had_id || now - T.id_at >= ID_MS;
-	if (T.with_id)
-		o = Put(Put(o, "DE "), R.call);
-	if (!T.final) {
-		if (T.with_id)
-			*o++ = ' ';
-		*o++ = LETTERS[R.letter];
+	T.with_id = false;
+	if (R.mode == RACE && !T.bye) {
+		if (!race_text(now, true)) {
+			T.done = (now - T.sync) / slot_ms() + 1u;
+			return;
+		}
+	} else {
+		T.final = T.bye;
+		T.with_id = T.final || !T.had_id || now - T.id_at >= ID_MS;
+		tx_text(T.with_id, !T.final);
 	}
-	*o = 0;
 	APP_OwnSide();
 	T.h = s_rf->request(APP_Vfo()->freq, R.high ? RF_POWER_HIGH : RF_POWER_LOW, RF_MODE_CW, MARK_MS);
 	if (!T.h) {
@@ -285,7 +363,7 @@ static void tx_begin(void)
 
 static void tx_done(void)
 {
-	uint32_t now = gAppsUptimeMs, on = now - T.tx_at, pause = EVERY_S[R.every] * 1000u;
+	uint32_t now = gAppsUptimeMs, on = now - T.tx_at, pause = R.mode == FINISH ? FINISH_MS : EVERY_S[R.every] * 1000u;
 
 	tx_off();
 	(void)s_rf->session(true);           /* release() ended it: it keeps the radio awake in the pause */
@@ -294,10 +372,11 @@ static void tx_done(void)
 		T.id_at = T.tx_at;
 	}
 	if (T.final) {
-		server_end(now - T.start + SIGNOFF_MS >= limit_ms() ? "TIME UP" : "STOPPED");
+		server_end(T.bye && now - T.start + SIGNOFF_MS < limit_ms() ? "STOPPED" : "TIME UP");
 		return;
 	}
 	T.sent++;
+	T.done = (now - T.sync) / slot_ms() + 1u;
 	if (R.high && pause < 2u * on)
 		pause = 2u * on;
 	T.next = now + pause;
@@ -311,9 +390,18 @@ static void server_start(void)
 		s_why = s_rf ? "SET YOUR CALL FIRST" : "NEEDS NEWER SYSTEM";
 		return;
 	}
+	if (R.mode == RACE) {
+		uint32_t need;
+		tx_text(true, true);
+		need = text_ms(T.text);
+		if (need + GUARD_MS + 500u > slot_ms()) {
+			s_why = "LONGER SLOT OR FASTER";
+			return;
+		}
+	}
 	save();
 	memset(&T, 0, sizeof T);
-	T.start = T.next = gAppsUptimeMs;
+	T.sync = T.next = gAppsUptimeMs + DELAY_MIN[R.delay] * 60000u;
 	s_why = 0;
 	s_st = ST_SERVER;
 	ptt(true);
@@ -326,11 +414,26 @@ static void server_tick(void)
 	uint16_t dot = MORSE_DotMs(R.wpm), before, over;
 	MorseEvent_t e;
 
+	if (!T.aired) {                      /* DELAY: not a sound until then */
+		if ((int32_t)(now - T.sync) < 0)
+			return;
+		T.aired = true;
+		T.start = now;
+	}
 	if (now - T.start >= limit_ms()) {   /* whatever it is doing */
 		server_end("TIME UP");
 		return;
 	}
 	if (T.st == TX_IDLE) {
+		if (R.mode == RACE && !T.bye) {
+			uint32_t slot;
+			if ((int32_t)(now - T.sync) < 0)     /* the clock was put back */
+				return;
+			slot = (now - T.sync) / slot_ms();
+			if (slot % R.foxes == R.fox && T.done != slot + 1u && (int32_t)(now - T.next) >= 0)
+				tx_begin();
+			return;
+		}
 		if (!T.bye && now - T.start + SIGNOFF_MS >= limit_ms()) {
 			T.bye = true;
 			T.next = now;
@@ -364,8 +467,20 @@ static void server_tick(void)
 			return;
 		if (e == MORSE_OFF && !tx_key(false))
 			return;
+		if (e == MORSE_DONE && R.mode == RACE && !T.final) {
+			if (T.with_id) {
+				T.had_id = true;
+				T.id_at = T.tx_at;
+				T.with_id = false;
+			}
+			if (race_text(now, false))       /* again, a word's gap on */
+				MORSE_SendStart(&T.ms, T.text, R.wpm, (uint16_t)(4u * dot));
+			else
+				tx_done();
+			return;
+		}
 		if (e == MORSE_DONE) {
-			if (T.final || !DASH_S[R.dash]) {
+			if (T.final || R.mode != SINGLE || !DASH_S[R.dash]) {
 				tx_done();
 				return;
 			}
@@ -392,6 +507,11 @@ static void server_tick(void)
 
 static void server_key(KEY_Code_t k)
 {
+	if (R.mode == RACE && !T.bye && T.st == TX_IDLE && (k == KEY_STAR || k == KEY_HASH)) {
+		T.sync += k == KEY_STAR ? 1000u : (uint32_t)-1000;   /* the slots only, MAX TIME stays */
+		s_draw = true;
+		return;
+	}
 	if (k != KEY_ACT_EXIT && k != KEY_ACT_MENU)
 		return;
 	if (T.bye || !T.had_id) {            /* the second time, or nothing was sent yet */
@@ -415,7 +535,7 @@ static void server_draw(bool full)
 
 	if (full) {
 		Clear("PHARE", "SERVER");
-		b[0] = LETTERS[R.letter];
+		b[0] = R.mode == RACE ? (char)('1' + R.fox) : R.mode == FINISH ? 'M' : LETTERS[R.letter];
 		b[1] = 0;
 		UI_PrintString(b, 8, 18, COLOR_ACCENT, COLOR_BG, 4);
 	}
@@ -427,16 +547,31 @@ static void server_draw(bool full)
 		Print(4, T.with_id ? "ON AIR WITH CALL" : "ON AIR", COLOR_TX);
 	else if (T.wait)
 		Print(4, T.wait, COLOR_WARN);
-	else {
+	else if (!T.aired) {
+		put_time(Put(b, "STARTS IN "), (int32_t)(T.sync - now) > 0 ? (T.sync - now + 999u) / 1000u : 0);
+		Print(4, b, COLOR_WARN);
+	} else {
 		uint32_t s = (int32_t)(T.next - now) > 0 ? (T.next - now + 999u) / 1000u : 0;
+		if (R.mode == RACE && !T.bye) {
+			uint32_t at = R.fox * slot_ms(), in = (now - T.sync) % cycle_ms();
+			s = ((at > in ? at - in : at + cycle_ms() - in) + 999u) / 1000u;
+		}
 		Put(PutInt(Put(b, "NEXT IN "), (int)s), " S");
 		Print(4, b, COLOR_TEXT);
 	}
 	PutInt(Put(b, "SENT "), T.sent);
 	Print(5, b, COLOR_DIM);
 	o = Put(b, "ENDS IN ");
-	put_time(o, gone < all ? (all - gone) / 1000u : 0);
+	put_time(o, !T.aired ? all / 1000u : gone < all ? (all - gone) / 1000u : 0);
 	Print(6, b, COLOR_DIM);
+	if (R.mode == RACE) {                /* the same on every fox: the slot now and the seconds in it */
+		uint32_t in = (now - T.sync) % cycle_ms();
+		if (T.aired && (int32_t)(now - T.sync) >= 0)
+			PutInt(Put(PutInt(Put(b, "SLOT "), (int)(in / slot_ms() + 1u)), "  SEC "), (int)(in % slot_ms() / 1000u));
+		else
+			Put(b, "* # CLOCK 1 S");
+		Print(7, b, COLOR_INFO);
+	}
 	Print(9, T.bye ? "SIGNING OFF  EXIT CUT" : "EXIT STOPS", COLOR_DIM);
 }
 
@@ -456,8 +591,18 @@ static struct {
 	uint8_t    run_n;
 	char       run_c, letter, cand;      /* the beacon's: a letter that stands alone */
 	char       text[22];
-	bool       key;
+	char       word[4];                  /* the word being heard */
+	uint32_t   from;                     /* RACE: when this transmission began, after a silence */
+	uint16_t   quiet_ms;
+	int8_t     cur, maybe;               /* RACE: the fox heard + 1, 6 MO, 0 none yet; read once */
+	bool       key, slot_start;
 } H;
+static struct {                              /* RACE: kept over a retune and EXIT, until the app closes */
+	uint32_t sync;
+	uint16_t best[FOXES];
+	uint8_t  found;                      /* a bit each */
+	bool     synced;
+} C;
 
 static void hunt_reset(bool all)         /* all: another frequency; else only the best and the bars */
 {
@@ -554,13 +699,52 @@ static uint8_t bar_of(uint16_t level, uint8_t full)      /* -130 to -40 dBm */
 	return (uint8_t)((v < 0 ? 0 : v > 90 ? 90 : v) * full / 90);
 }
 
+static void race_best(void)
+{
+	if (H.cur >= 1 && H.cur <= (int)FOXES && H.run_best > C.best[H.cur - 1])
+		C.best[H.cur - 1] = H.run_best;
+}
+
+/* a whole word: MO and a fox's letter, or MO alone. It counts read twice in one transmission, or once if it is that
+ * fox's turn: a fade makes an S an I */
+static void race_word(void)
+{
+	int8_t k = 0;
+	uint32_t slot = slot_ms();
+
+	if (H.word[0] != 'M' || H.word[1] != 'O')
+		return;
+	if (H.run_n == 2u)
+		k = FOXES + 1;
+	else if (H.run_n == 3u)
+		for (unsigned i = 0; i < R.foxes; i++)
+			if (H.word[2] == FOX[i])
+				k = (int8_t)(i + 1u);
+	if (!k)
+		return;
+	if (k != H.maybe && !(C.synced && k <= (int)FOXES && (H.from + slot / 2u - C.sync) % cycle_ms() / slot == (uint32_t)(k - 1))) {
+		H.maybe = k;
+		return;
+	}
+	H.maybe = H.cur = k;
+	if (k <= (int)FOXES && H.slot_start) {
+		C.sync = H.from - (uint32_t)(k - 1) * slot - 60u;
+		C.synced = true;
+	}
+	race_best();
+}
+
 static void hunt_char(char c)
 {
 	if (c != ' ') {
+		if (H.run_n < 3u)
+			H.word[H.run_n] = c;
 		H.run_n = H.run_n < 200u ? (uint8_t)(H.run_n + 1u) : H.run_n;
 		H.run_c = c;
 	} else {
-		if (H.run_n == 1u && H.run_c != 'E' && H.run_c != 'T' && H.run_c != '*') {
+		if (R.mode == RACE)
+			race_word();
+		else if (H.run_n == 1u && H.run_c != 'E' && H.run_c != 'T' && H.run_c != '*') {
 			if (!H.letter || H.run_c == H.cand)
 				H.letter = H.run_c;      /* alone: the beacon's; a call sign is longer */
 			H.cand = H.run_c;            /* another one counts the second time: a fade cuts a letter short */
@@ -570,6 +754,34 @@ static void hunt_char(char c)
 	for (unsigned i = 0; i < 20u; i++)
 		H.text[i] = H.text[i + 1u] ? H.text[i + 1u] : ' ';
 	H.text[20] = c;
+}
+
+/* "1 -87  2*-101 3 ----": the best of each fox, * found; whose turn it is */
+static void race_draw(void)
+{
+	char b[24], *o = b;
+
+	for (unsigned i = 0; i < R.foxes; i++) {
+		char *e = o + 7;
+		*o++ = (char)('1' + i);
+		*o++ = (C.found >> i & 1u) ? '*' : ' ';
+		o = C.best[i] ? PutInt(o, dbm(C.best[i])) : Put(o, "---");
+		while (o < e)
+			*o++ = ' ';
+		*o = 0;
+		if (i == 2u || i + 1u == R.foxes) {
+			Print(i < 3u ? 5 : 6, b, COLOR_INFO);
+			o = b;
+		}
+	}
+	if (C.synced) {
+		uint32_t in = (gAppsUptimeMs - C.sync) % cycle_ms(), slot = in / slot_ms();
+		o = PutInt(Put(b, "TURN "), (int)slot + 1);
+		o = PutInt(Put(o, " THEN "), (int)((slot + 1u) % R.foxes) + 1);
+		Put(PutInt(Put(o, " IN "), (int)((slot_ms() - in % slot_ms() + 999u) / 1000u)), "S");
+	} else
+		Put(b, "WAITING FOR A FOX");
+	Print(7, b, C.synced ? COLOR_TEXT : COLOR_DIM);
 }
 
 static void hunt_draw(bool full)
@@ -583,9 +795,12 @@ static void hunt_draw(bool full)
 		put_freq(b, APP_Vfo()->freq);
 		Clear("PHARE", b);
 	}
-	b[0] = H.letter ? H.letter : '-';
+	if (R.mode == RACE)
+		b[0] = H.cur > (int)FOXES ? 'M' : H.cur ? (char)('0' + H.cur) : '-';
+	else
+		b[0] = H.letter ? H.letter : '-';
 	b[1] = 0;
-	UI_PrintString(b, 4, 16, H.letter ? COLOR_ACCENT : COLOR_FAINT, COLOR_BG, 4);
+	UI_PrintString(b, 4, 16, b[0] != '-' ? COLOR_ACCENT : COLOR_FAINT, COLOR_BG, 4);
 	if (H.level)
 		o = PutInt(b, dbm(H.level));
 	else
@@ -624,6 +839,8 @@ static void hunt_draw(bool full)
 		ST7735S_FillRect((uint8_t)(2u + m), 66, 2, 2, COLOR_WARN);
 	}
 
+	if (R.mode == RACE)
+		race_draw();
 	if (H.key)
 		Print(8, "SIGNAL", COLOR_RX);
 	else if (!H.level)
@@ -637,6 +854,8 @@ static void hunt_draw(bool full)
 
 static void hunt_bars(void)              /* one for each transmission, the newest at the right */
 {
+	if (R.mode == RACE)                  /* the foxes' table is there */
+		return;
 	for (int i = 0; i < BARS; i++) {
 		int k = i - (BARS - H.bars);
 		uint8_t h = k < 0 ? 0 : H.bar[k], x = (uint8_t)(1 + 6 * i);
@@ -661,6 +880,7 @@ static void hunt_run_end(void)           /* 1.5 s of quiet: the transmission is 
 		H.bar[H.bars++] = h ? h : 1u;
 		hunt_bars();
 	}
+	race_best();
 	H.run_ms = H.run_best = 0;
 	H.dec.hn = H.dec.hpos = 0;           /* the next one starts from the speed set here */
 	H.dec.dot = MORSE_DotMs(R.wpm);
@@ -694,6 +914,15 @@ static void hunt_tick(bool full)
 	}
 	for (H.ten_ms = (uint16_t)(H.ten_ms + dt); H.ten_ms >= 10u; H.ten_ms = (uint16_t)(H.ten_ms - 10u))
 		hunt_level();
+	if (H.key && !was) {
+		if (H.quiet_ms >= 2200u) {       /* longer than any gap in a slot: another slot, or another fox */
+			H.slot_start = true;
+			H.from = now;
+			H.cur = H.maybe = 0;
+		}
+		H.quiet_ms = 0;
+	} else if (!H.key && H.quiet_ms < 60000u)
+		H.quiet_ms = (uint16_t)(H.quiet_ms + dt);
 	c = MORSE_DecTick(&H.dec, H.key, (uint16_t)dt);
 	if (c)
 		hunt_char(c);
@@ -715,25 +944,66 @@ static void hunt_key(KEY_Code_t k)
 	else if (k == KEY_ACT_UP || k == KEY_ACT_DOWN) {
 		APP_Step(k == KEY_ACT_UP ? 1 : -1);
 		hunt_reset(true);
-	} else if (k == KEY_HASH)
+	} else if (k == KEY_HASH) {
 		hunt_reset(false);
+		memset(C.best, 0, sizeof C.best);
+		H.run_best = 0;
+	} else if (R.mode == RACE && KEY_Digit(k) >= 1 && KEY_Digit(k) <= (int)R.foxes) {
+		C.found ^= (uint8_t)(1u << (KEY_Digit(k) - 1));
+		s_draw = true;
+	}
 }
 
 /* ------------------------------------------------------------------------------------------- settings */
-enum { ROW_ROLE, ROW_FREQ, ROW_LETTER, ROW_CALL, ROW_EVERY, ROW_SPEED, ROW_DASH, ROW_POWER, ROW_LIMIT, ROW_START };
-static const uint8_t ROWS_SERVER[] = { ROW_ROLE, ROW_FREQ, ROW_LETTER, ROW_CALL, ROW_EVERY, ROW_SPEED, ROW_DASH, ROW_POWER, ROW_LIMIT, ROW_START };
-static const uint8_t ROWS_HUNT[]   = { ROW_ROLE, ROW_FREQ, ROW_SPEED, ROW_START };
-static const char *const LABEL[]   = { "ROLE", "FREQ", "LETTER", "CALL", "PAUSE", "SPEED", "DASH", "POWER", "MAX TIME", "START" };
+enum { ROW_ROLE, ROW_MODE, ROW_FREQ, ROW_LETTER, ROW_FOX, ROW_FOXES, ROW_SLOT, ROW_CALL, ROW_EVERY, ROW_SPEED, ROW_DASH, ROW_POWER,
+       ROW_DELAY, ROW_LIMIT, ROW_START, ROWS };
+static const char *const LABEL[ROWS] = { "ROLE", "MODE", "FREQ", "LETTER", "FOX", "FOXES", "SLOT", "CALL", "PAUSE", "SPEED", "DASH", "POWER",
+       "DELAY", "MAX TIME", "START" };
+#define B(r) (1u << (r))
+#define ALWAYS (B(ROW_ROLE) | B(ROW_MODE) | B(ROW_FREQ) | B(ROW_SPEED) | B(ROW_START))
+#define SENDS  (ALWAYS | B(ROW_CALL) | B(ROW_POWER) | B(ROW_DELAY) | B(ROW_LIMIT))
+static const uint16_t SHOWN[2][MODES] = {
+	{ SENDS | B(ROW_LETTER) | B(ROW_EVERY) | B(ROW_DASH), SENDS | B(ROW_FOX) | B(ROW_FOXES) | B(ROW_SLOT), SENDS },
+	{ ALWAYS, ALWAYS | B(ROW_FOXES) | B(ROW_SLOT), ALWAYS },
+};
+static uint8_t s_top;                    /* the first row on the screen, of LINES */
+#define LINES 10u
 
-static unsigned rows(void) { return R.role == SERVER ? N(ROWS_SERVER) : N(ROWS_HUNT); }
-static unsigned row_at(unsigned i) { return R.role == SERVER ? ROWS_SERVER[i] : ROWS_HUNT[i]; }
+static unsigned row_at(unsigned i)       /* the i-th row shown now; ROWS: there is none */
+{
+	for (unsigned r = 0; r < ROWS; r++)
+		if ((SHOWN[R.role][R.mode] >> r & 1u) && !i--)
+			return r;
+	return ROWS;
+}
+
+static unsigned rows(void)
+{
+	unsigned n = 0;
+	while (row_at(n) < ROWS)
+		n++;
+	return n;
+}
 
 static uint8_t turn(uint8_t v, int d, unsigned n) { return (uint8_t)((v + n + (unsigned)d) % n); }
 
 static void change(unsigned row, int d)
 {
 	switch (row) {
-	case ROW_ROLE:   R.role ^= 1u; break;
+	case ROW_ROLE:
+		R.role ^= 1u;
+		if (R.role == COMPANION && R.mode == FINISH)
+			R.mode = RACE;               /* it hears MO there too */
+		break;
+	case ROW_MODE:   R.mode = turn(R.mode, d, R.role == COMPANION ? 2u : MODES); break;
+	case ROW_FOX:    R.fox = turn(R.fox, d, R.foxes); break;
+	case ROW_FOXES:
+		R.foxes = (uint8_t)(2u + turn((uint8_t)(R.foxes - 2u), d, FOXES - 1u));
+		R.fox = R.fox < R.foxes ? R.fox : (uint8_t)(R.foxes - 1u);
+		C.synced = false;
+		break;
+	case ROW_SLOT:   R.slot = turn(R.slot, d, N(SLOT_S)); C.synced = false; break;
+	case ROW_DELAY:  R.delay = turn(R.delay, d, N(DELAY_MIN)); break;
 	case ROW_FREQ:   APP_Step(d); return;
 	case ROW_LETTER: R.letter = turn(R.letter, d, N(LETTERS) - 1u); break;
 	case ROW_EVERY:  R.every = turn(R.every, d, N(EVERY_S)); break;
@@ -824,7 +1094,15 @@ static void set_draw(void)
 	char b[24], v[16], *o;
 
 	Clear("PHARE", s_st == ST_TYPE ? TEXT_ModeName(&s_te) : "* # SET");
-	for (unsigned i = 0; i < rows(); i++) {
+	if (s_sel < s_top)
+		s_top = s_sel;
+	if (s_sel >= s_top + LINES)
+		s_top = (uint8_t)(s_sel - LINES + 1u);
+	if (s_why && rows() > LINES)
+		s_top = (uint8_t)(rows() - LINES);   /* it is said on the START row */
+	if (s_top + LINES > rows())
+		s_top = rows() > LINES ? (uint8_t)(rows() - LINES) : 0;
+	for (unsigned i = s_top; i < rows() && i < s_top + LINES; i++) {
 		unsigned row = row_at(i);
 		bool on = i == s_sel;
 
@@ -842,6 +1120,11 @@ static void set_draw(void)
 			} else
 				put_freq(v, APP_Vfo()->freq);
 			break;
+		case ROW_MODE:   Put(v, R.mode == RACE ? "RACE" : R.mode == FINISH ? "FINISH MO" : "SINGLE"); break;
+		case ROW_FOX:    o = Put(PutInt(v, R.fox + 1), " MO"); *o++ = FOX[R.fox]; *o = 0; break;
+		case ROW_FOXES:  PutInt(v, R.foxes); break;
+		case ROW_SLOT:   Put(PutInt(v, SLOT_S[R.slot]), " S"); break;
+		case ROW_DELAY:  if (R.delay) Put(PutInt(v, DELAY_MIN[R.delay]), " MIN"); else Put(v, "OFF"); break;
 		case ROW_LETTER: v[0] = LETTERS[R.letter]; v[1] = 0; break;
 		case ROW_CALL:
 			if (s_st == ST_TYPE)
@@ -857,14 +1140,14 @@ static void set_draw(void)
 		default:         Put(v, on ? "MENU" : ""); break;
 		}
 		if (row == ROW_START && s_why) {
-			Print((int)i, s_why, COLOR_WARN);
+			Print((int)(i - s_top), s_why, COLOR_WARN);
 			continue;
 		}
 		o = Put(Put(b, on ? ">" : " "), LABEL[row]);
 		while (o < b + 10)
 			*o++ = ' ';
 		Put(o, v);
-		Print((int)i, b, on ? COLOR_ACCENT : row == ROW_CALL && !R.call[0] ? COLOR_WARN : COLOR_TEXT);
+		Print((int)(i - s_top), b, on ? COLOR_ACCENT : row == ROW_CALL && !R.call[0] ? COLOR_WARN : COLOR_TEXT);
 	}
 }
 
@@ -878,7 +1161,8 @@ static void enter(void)
 	s_store = (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, 1);
 	load();
 	s_st = ST_SET;
-	s_sel = 0;
+	s_sel = s_top = 0;
+	memset(&C, 0, sizeof C);
 	s_typed_n = 0;
 	s_why = 0;
 	s_ptt = s_dirty = false;
@@ -950,9 +1234,11 @@ USER_APP_FULL("PHARE", enter, key, tick, leave, false, false,
 	"UP/DN  ROW OR TUNE\n"
 	"* #  CHANGE\n"
 	"#  CLEAR BEST\n"
+	"1-5  FOX FOUND\n"
 	"MENU  NEXT OR START\n"
 	"0-9  TYPE FREQ\n"
 	"EXIT  STOP OR LEAVE\n"
 	"SERVER SENDS A CW\nLETTER AND SIGNS IT\n"
 	"COMPANION READS IT\nAND SHOWS ITS LEVEL\n"
-	"SAME SPEED ON BOTH", busy);
+	"SAME SPEED, FOXES\nAND SLOT ON ALL\n"
+	"RACE: START ALL AT\nONCE, * # THE CLOCK", busy);
