@@ -1,7 +1,7 @@
 {
   "name": "MEENER",
   "title": "Meener",
-  "version": "1.0",
+  "version": "1.1",
   "author": "@michalsiman",
   "category": "Games",
   "description": "A platform game in the manner of the 1983 classics: ten rooms of a mine. Take every lamp, dodge carts, bats and drips, and reach the door before the air runs out. 4 and 6 walk, PTT jumps (it does not transmit while the game is open), or 7, 8 and 9 jump from the keypad. The best score and the furthest room are kept.",
@@ -9,5 +9,6 @@
   "needs": "SYS_FEATURE_INPUT",
   "source": "meener.c",
   "picture": "meener.png",
+  "news": "1.1: the cart in room 1 is slower and leaves room to wait beside it, and brushing a guard or a bush at its edge no longer kills.",
   "quiet": true
 }
