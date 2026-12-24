@@ -12,7 +12,7 @@
  * rectangle that changed: no flicker and no picture in RAM. */
 #include "app/userapp.h"
 
-#define APP_VERSION "1.1"
+#define APP_VERSION "1.2"
 #define APP_AUTHOR  "@michalsiman"
 #define APP_SYSTEM  "1.0.22"
 #define APP_NEEDS   "SYS_FEATURE_INPUT"
@@ -492,7 +492,7 @@ static void draw_move(int x0, int y0, int x1, int y1, int w, int h)
 
 /* ---------------------------------------------------------------- the app */
 
-enum { TITLE, READY, PLAY, PAUSE, DYING, CLEAR, OVER, DONE };
+enum { INTRO, TITLE, READY, PLAY, PAUSE, DYING, CLEAR, OVER, DONE };
 enum { SOUND_ALL, SOUND_FX, SOUND_OFF };
 
 #define KEEP_KEY 0x4D454E31u                /* "MEN1": what the external flash keeps */
@@ -518,6 +518,8 @@ static uint8_t  s_airbar;                   /* the bar's length on the screen */
 static int8_t   s_dir;
 static uint8_t  s_dir_age;
 static bool     s_dirty, s_redraw;
+static uint32_t s_t0;                       /* the intro began */
+static uint16_t s_now, s_said;              /* the frame being drawn, in ms from there; its last sound */
 
 /* The tune, our own: eighths, in half tones from B4; -1 is a rest */
 static const int8_t TUNE[32] = { 5, -1, 8, 5, 10, -1, 8, 5, 3, -1, 6, 3, 8, -1, 6, 3, 1, 5, 8, 5, 12, -1, 10, 8, 10, 8, 5, 3, 5, -1, -1, -1 };
@@ -704,24 +706,207 @@ static void enter(void)
 	if (s_keep.sound > SOUND_OFF)
 		s_keep.sound = SOUND_ALL;
 	s_first = 0;
-	s_state = TITLE;
+	s_state = INTRO;
+	s_t0 = gAppsUptimeMs;
+	s_said = 0;
+	s_hit = 0;
+	s_band = 0;
 	s_r = &ROOM[0];
 	claim();
 }
 
 static void leave(void)
 {
-	if (s_state != TITLE)
+	if (s_state != TITLE && s_state != INTRO)
 		keep_best();
 	keep_save();
 	if (s_in)
 		s_in->release(MY_KEYS);
 }
 
+/* ---------------------------------------------------------------- the intro */
+
+/* About two seconds, any key ends it: a spark runs along a fuse and lights the rock, the charge goes off, and through the
+ * hole come the name and the miner with a bat after him. Every pixel is worked out from the time, one band of the screen
+ * a tick, so it takes as long on a slow radio, with fewer frames. */
+#define T_BANG  650                         /* ms */
+#define T_OPEN  720                         /* the flash is over */
+#define T_RUN   1050
+#define T_END   2300
+#define BANDS   4
+#define BAND_H  (LCD_HEIGHT / BANDS)
+#define DEBRIS  28
+#define FUSE_Y  70
+#define NAME_X  10
+#define NAME_Y  38
+#define FLOOR_Y 108
+
+static const uint8_t NAME[6][7] = {         /* 5 x 7, drawn 3 times as large */
+	{ 0x11, 0x1B, 0x1F, 0x15, 0x11, 0x11, 0x11 }, { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F },
+	{ 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F }, { 0x11, 0x19, 0x19, 0x15, 0x13, 0x13, 0x11 },
+	{ 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F }, { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 },
+};
+
+static uint32_t hash(uint32_t v)
+{
+	v = (v ^ 0x9E37u) * 2654435761u;
+	return v ^ v >> 15;
+}
+
+static bool name_at(int x, int y)
+{
+	int c, i;
+
+	x -= NAME_X;
+	y -= NAME_Y;
+	if (x < 0 || y < 0 || y >= 21)
+		return false;
+	c = x / 3;
+	i = c / 6;
+	return i < 6 && c % 6 < 5 && (NAME[i][y / 3] & 0x10u >> c % 6);
+}
+
+static uint16_t rock(int x, int y, int light)   /* light: 0 to 255 */
+{
+	int row = y >> 3, bx = x + (row & 1 ? 6 : 0);
+	int v = 60 + (int)(hash((uint32_t)(bx / 12 * 31 + row * 977)) & 31u) + (int)(hash((uint32_t)(x * 131 + y * 7)) & 15u);
+
+	if (!(y & 7) || !(bx % 12))
+		v = 28;                             /* the cracks between the stones */
+	v = v * light >> 8;
+	return RGB565(v * 5 / 4, v, v * 3 / 4);
+}
+
+static uint16_t intro_pixel(int x, int y, int t)
+{
+	int dx = x - 64, dy = y - FUSE_Y, d2 = dx * dx + dy * dy;
+
+	if (t < T_BANG) {                       /* the spark on its way */
+		int sx = 56 * t / T_BANG, ex = x - sx, light = 230 - (ex * ex + dy * dy) / 5;
+
+		if (dx >= -8 && dx < 8 && dy >= -7 && dy < 8)       /* three sticks and their band */
+			return dy == -7 || (dx + 8) % 5 == 4 ? BLACK : dy >= -1 && dy <= 1 ? STONE : RED;
+		if (dy == 0 && x > sx && x < 56)
+			return RGB565(200, 184, 144);
+		light += (int)(hash((uint32_t)t) & 31u);
+		return light > 14 ? rock(x, y, light > 255 ? 255 : light) : rock(x, y, 14);
+	}
+	if (t >= T_OPEN) {                      /* the hole grows, its edge glows */
+		int reach = (t - T_OPEN) / 4 - (int)(hash((uint32_t)((x >> 2) + (y >> 2) * 37)) & 15u);
+		int hot = reach + 7;
+
+		if (reach <= 0 || d2 >= reach * reach) {
+			if (hot > 0 && d2 < hot * hot)
+				return d2 < (hot - 4) * (hot - 4) ? YELLOW : ORANGE;
+			return rock(x, y, 200);
+		}
+	} else
+		return d2 < (t - T_BANG) * 60 ? WHITE : YELLOW;
+
+	if (name_at(x, y)) {                    /* gold, and a glint that crosses it */
+		int g = x + y - NAME_Y - (t - 1250) / 4;
+		return g >= 0 && g < 9 ? WHITE : y < NAME_Y + 7 ? RGB565(255, 236, 120) : y < NAME_Y + 14 ? RGB565(248, 200, 48) : RGB565(208, 136, 24);
+	}
+	if (name_at(x - 2, y - 2))
+		return RGB565(88, 48, 8);
+	if (y >= FLOOR_Y && y < FLOOR_Y + 8)
+		return TILE[C_PLAT] << (((y - FLOOR_Y) >> 1) * 4 + ((x >> 1) & 3)) & 0x8000u ? RED : BLACK;
+	if (y >= FLOOR_Y - 20 && y < FLOOR_Y && t > T_RUN) {    /* he runs, twice as large as in the rooms */
+		int mx = (t - T_RUN) * 160 / 1100 - 16, r = (y - (FLOOR_Y - 20)) >> 1, d = x - mx;
+		if (d >= 0 && d < 16 && (MAN[t / 90 & 1 ? 2 : 1][r] & 0x80u >> (d >> 1)))
+			return r < 2 ? YELLOW : r < 5 ? RGB565(248, 192, 152) : r < 8 ? BLUE : WHITE;
+		d += 26;
+		if (d >= 0 && d < 16 && r < 8 && (MOB[G_BAT][t / 120 & 1][r] & 0x80u >> (d >> 1)))
+			return PURPLE;
+	}
+	return BLACK;
+}
+
+static void intro_band(uint8_t band)
+{
+	uint16_t line[LCD_WIDTH];
+	int t = s_now, f = t - T_BANG;
+
+	ST7735S_SetWindow(0, (uint8_t)(band * BAND_H), LCD_WIDTH, BAND_H);
+	for (int y = band * BAND_H; y < (band + 1) * BAND_H; y++) {
+		for (int x = 0; x < LCD_WIDTH; x++)
+			line[x] = intro_pixel(x, y, t);
+		if (t < T_BANG)                     /* sparks at the fuse's end */
+			for (uint32_t i = 0; i < 10; i++) {
+				uint32_t h = hash(i * 77u + (uint32_t)t);
+				int sx = 56 * t / T_BANG + (int)(h & 15u) - 8, sy = FUSE_Y + (int)(h >> 5 & 15u) - 8;
+				if (sy == y && sx >= 0 && sx < LCD_WIDTH)
+					line[sx] = i & 1 ? WHITE : YELLOW;
+			}
+		else                                /* stones thrown out, falling */
+			for (uint32_t i = 0; i < DEBRIS; i++) {
+				uint32_t h = hash(i * 7919u + 5u);
+				int size = 2 + (int)(h >> 24 & 3u);
+				int sx = 64 + ((int)(h & 255u) - 128) * f / 900;
+				int sy = FUSE_Y - (int)(h >> 9 & 127u) * f / 600 + f * f / 9000;
+				if (y < sy || y >= sy + size)
+					continue;
+				for (int x = sx; x < sx + size; x++)
+					if (x >= 0 && x < LCD_WIDTH)
+						line[x] = f < 350 && (i & 1) ? ORANGE : i & 2 ? BROWN : STONE;
+			}
+		for (int x = 0; x < LCD_WIDTH; x++)
+			ST7735S_PushPixel(line[x]);
+	}
+	ST7735S_End();
+}
+
+static void intro_sound(void)
+{
+	static const uint16_t HORN[4] = { 523, 659, 784, 1047 };
+	int t = s_now, n;
+
+	if (s_keep.sound == SOUND_OFF || RADIO_State() != RADIO_RX || (s_said && t < s_said + 60))
+		return;
+	if (t < T_BANG)                         /* the fuse hisses, */
+		RADIO_Beep((uint16_t)(2400 + (hash((uint32_t)t) & 511u)), 15);
+	else if (t < T_BANG + 420)              /* the charge rumbles, */
+		RADIO_Beep((uint16_t)(420 - (t - T_BANG) / 2 + (int)(hash((uint32_t)t) & 63u)), 60);
+	else {                                  /* and four notes for the name */
+		n = (t - T_BANG - 420) / 130;
+		if (n > 3 || (s_said && (s_said - T_BANG - 420) / 130 == n && s_said >= T_BANG + 420))
+			return;
+		RADIO_Beep(HORN[n], n == 3 ? 260 : 110);
+	}
+	s_said = (uint16_t)t;
+}
+
+static void intro_end(void)
+{
+	s_state = TITLE;
+	s_band = 0;
+	s_redraw = true;
+}
+
+static void intro_tick(void)
+{
+	if (!s_band) {                          /* a new frame: all its bands are of one moment */
+		uint32_t t = gAppsUptimeMs - s_t0;
+		if (s_hit || t >= T_END) {
+			s_hit = 0;
+			intro_end();
+			return;
+		}
+		s_now = (uint16_t)t;
+	}
+	intro_sound();
+	intro_band(s_band);
+	s_band = (uint8_t)((s_band + 1) % BANDS);
+}
+
 static AppsResult_t key(KEY_Code_t k)
 {
+	if (s_state == INTRO && k != KEY_ACT_EXIT) {
+		intro_end();
+		return APPS_STAY;
+	}
 	if (k == KEY_ACT_EXIT) {
-		if (s_state == TITLE)
+		if (s_state == TITLE || s_state == INTRO)
 			return APPS_EXIT;
 		if (s_state == PLAY) {              /* the first EXIT is a pause, so that a slip doesn't end a game */
 			s_state = PAUSE;
@@ -919,6 +1104,11 @@ static AppsResult_t tick(bool full)
 		for (uint8_t n = s_in->edges(e, 8), i = 0; i < n; i++)
 			if (e[i].down && (INPUT_BIT(e[i].contact) & MY_KEYS))
 				s_hit |= INPUT_BIT(e[i].contact);
+	}
+	if (s_state == INTRO) {
+		s_redraw = false;
+		intro_tick();
+		return APPS_STAY;
 	}
 	if (s_redraw) {
 		s_redraw = false;
